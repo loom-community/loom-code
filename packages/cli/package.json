@@ -1,0 +1,1 @@
+{"name":"@loom-code/cli","version":"0.0.0","private":true,"type":"module","bin":{"loom-code":"./index.ts"}}

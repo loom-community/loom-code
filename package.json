@@ -1,0 +1,17 @@
+{
+  "name": "loom-code",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "workspaces": ["packages/*"],
+  "bin": {"loom-code": "./packages/cli/index.ts"},
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "bun test",
+    "conformance": "echo 'conformance vectors not vendored in M0'"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "latest"
+  }
+}
