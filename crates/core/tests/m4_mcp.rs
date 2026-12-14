@@ -68,6 +68,8 @@ fn server_environment_scrubs_api_keys_and_mixed_case_secret_names() {
         ("DB_PASSWORD".into(), "must-not-pass".into()),
         ("tls_private_key".into(), "must-not-pass".into()),
         ("SAFE_VALUE".into(), "ok".into()),
+        ("KEYBOARD_LAYOUT".into(), "us".into()),
+        ("SERVICE_KEY".into(), "must-not-pass".into()),
     ]);
     let scrubbed = scrub_env(&env);
     for key in [
@@ -77,6 +79,7 @@ fn server_environment_scrubs_api_keys_and_mixed_case_secret_names() {
         "client_secret_value",
         "DB_PASSWORD",
         "tls_private_key",
+        "SERVICE_KEY",
     ] {
         assert!(
             !scrubbed.contains_key(key),
@@ -84,6 +87,7 @@ fn server_environment_scrubs_api_keys_and_mixed_case_secret_names() {
         );
     }
     assert_eq!(scrubbed.get("SAFE_VALUE"), Some(&"ok".to_owned()));
+    assert_eq!(scrubbed.get("KEYBOARD_LAYOUT"), Some(&"us".to_owned()));
 }
 
 #[tokio::test]

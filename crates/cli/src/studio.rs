@@ -166,18 +166,38 @@ fn sessions_json(root: &Path) -> String {
                     .cmp(b["id"].as_str().unwrap_or_default())
             })
     });
-    let mut tree = sessions.clone();
-    for child in &sessions {
-        if let Some(parent) = child["parent_id"].as_str()
-            && let Some(node) = tree.iter_mut().find(|n| n["id"] == parent)
-        {
-            let children = node["children"].as_array_mut();
-            if let Some(children) = children {
-                children.push(child["id"].clone());
-            }
-        }
-    }
+    let tree = session_tree(&sessions);
     json!({"sessions": sessions, "tree": tree}).to_string()
+}
+
+fn session_tree(sessions: &[Value]) -> Vec<Value> {
+    fn build_node(id: &str, sessions: &[Value], ancestors: &mut Vec<String>) -> Option<Value> {
+        if ancestors.iter().any(|ancestor| ancestor == id) {
+            return None;
+        }
+        let source = sessions.iter().find(|session| session["id"] == id)?.clone();
+        ancestors.push(id.to_owned());
+        let children = sessions
+            .iter()
+            .filter(|session| session["parent_id"].as_str() == Some(id))
+            .filter_map(|session| build_node(session["id"].as_str()?, sessions, ancestors))
+            .collect::<Vec<_>>();
+        ancestors.pop();
+
+        let mut node = source;
+        node["children"] = Value::Array(children);
+        Some(node)
+    }
+
+    sessions
+        .iter()
+        .filter(|session| {
+            session["parent_id"]
+                .as_str()
+                .is_none_or(|parent| !sessions.iter().any(|candidate| candidate["id"] == parent))
+        })
+        .filter_map(|session| build_node(session["id"].as_str()?, sessions, &mut Vec::new()))
+        .collect()
 }
 fn session_json(root: &Path, id: &str) -> Value {
     let dir = root.join(id);
@@ -431,5 +451,41 @@ mod tests {
         let list = handle_request(&state, "GET", "/api/sessions", Some(&token));
         let body: Value = serde_json::from_str(&list.body).unwrap();
         assert_eq!(body["sessions"][0]["parent_id"], "parent-uuid");
+    }
+
+    #[test]
+    fn session_tree_contains_only_roots_with_nested_children() {
+        let (temp, mut state) = state();
+        let root = temp.path().join("sessions");
+        for (id, meta) in [
+            ("root", r#"{"created_at":"2026-01-01T00:00:00Z"}"#),
+            (
+                "child",
+                r#"{"created_at":"2026-01-02T00:00:00Z","parent_session":"root"}"#,
+            ),
+            (
+                "grandchild",
+                r#"{"created_at":"2026-01-03T00:00:00Z","parent_id":"child"}"#,
+            ),
+        ] {
+            let dir = root.join(id);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("meta.json"), meta).unwrap();
+        }
+        state.data_root = root;
+
+        let response = handle_request(&state, "GET", "/api/sessions", Some("secret-token"));
+        let body: Value = serde_json::from_str(&response.body).unwrap();
+        let tree = body["tree"].as_array().unwrap();
+        assert_eq!(tree.len(), 1);
+        assert_eq!(tree[0]["id"], "root");
+        assert_eq!(tree[0]["children"][0]["id"], "child");
+        assert_eq!(tree[0]["children"][0]["children"][0]["id"], "grandchild");
+        assert!(
+            tree[0]["children"][0]["children"][0]["children"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
     }
 }
