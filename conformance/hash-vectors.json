@@ -1,0 +1,115 @@
+{
+  "vectors": [
+    {
+      "canonical": "{}",
+      "id": "empty-object",
+      "input": {},
+      "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    {
+      "canonical": "[]",
+      "id": "empty-array",
+      "input": [],
+      "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+    },
+    {
+      "canonical": "{\"a\":2,\"z\":1}",
+      "id": "key-order",
+      "input": {
+        "a": 2,
+        "z": 1
+      },
+      "sha256": "c2985c5ba6f7d2a55e768f92490ca09388e95bc4cccb9fdf11b15f4d42f93e73"
+    },
+    {
+      "canonical": "{\"a\":\"v\",\"b\":[3,{\"x\":null,\"y\":false}]}",
+      "id": "nested",
+      "input": {
+        "a": "v",
+        "b": [
+          3,
+          {
+            "x": null,
+            "y": false
+          }
+        ]
+      },
+      "sha256": "de7a4f203c2c4e2e47579bfe6cafe422301a661c065393a7a7dea8f7592a050b"
+    },
+    {
+      "canonical": "{\"emoji\":\"🧵\",\"word\":\"编织\"}",
+      "id": "unicode",
+      "input": {
+        "emoji": "🧵",
+        "word": "编织"
+      },
+      "sha256": "371ab703ef49d205502cc6d540062182819022f1b247f8962d7c9db60ef24d25"
+    },
+    {
+      "canonical": "{\"text\":\"line\\nquote\\\"slash\\\\\"}",
+      "id": "escaped",
+      "input": {
+        "text": "line\nquote\"slash\\"
+      },
+      "sha256": "2c595ae7fb96d289b2d204577f109b8a4f61b09eebc88ba1f8a58ebff0bc100d"
+    },
+    {
+      "canonical": "{\"large\":9007199254740991,\"negative\":-42,\"zero\":0}",
+      "id": "integers",
+      "input": {
+        "large": 9007199254740991,
+        "negative": -42,
+        "zero": 0
+      },
+      "sha256": "74b05155848f4bfb39c0cebce27276f006077adfdb60a4ef2e55531d179811ad"
+    },
+    {
+      "canonical": "{\"value\":1.25}",
+      "id": "fraction",
+      "input": {
+        "value": 1.25
+      },
+      "sha256": "77ae6e7716d3c051fbb21bd7557d8ba449709cf17c197f0ace15b2b33c56dae0"
+    },
+    {
+      "canonical": "[3,2,1]",
+      "id": "array-order",
+      "input": [
+        3,
+        2,
+        1
+      ],
+      "sha256": "30c8681f9b840aceee56b737f3b126ae67ec4eb71d2881db831f86014fba016d"
+    },
+    {
+      "canonical": "{\"path\":\"README.md\",\"side_effect\":\"read\"}",
+      "id": "approval-read",
+      "input": {
+        "path": "README.md",
+        "side_effect": "read"
+      },
+      "sha256": "cb24741c5814d75bff0062e0961d5d8b8d89b913e444c26fb9d7e188045220ae"
+    },
+    {
+      "canonical": "{\"content\":\"hello\",\"path\":\"a.txt\",\"side_effect\":\"write\"}",
+      "id": "approval-write",
+      "input": {
+        "content": "hello",
+        "path": "a.txt",
+        "side_effect": "write"
+      },
+      "sha256": "32801848c23189aff3ab6447223d68c0a8cf826b54e4bb6e6c3743a84830f1de"
+    },
+    {
+      "canonical": "{\"A\":1,\"a\":2,\"ä\":3}",
+      "id": "mixed-keys",
+      "input": {
+        "A": 1,
+        "a": 2,
+        "ä": 3
+      },
+      "sha256": "5a9d4cc3ae0bede99c09f10c7feb755e1eea02853ab8a50b0c234a6401d21fb8"
+    }
+  ],
+  "version": 1
+}

@@ -1,0 +1,107 @@
+{
+  "events": [
+    {
+      "data": {},
+      "kind": "run_started",
+      "run_id": "run-conformance-001",
+      "seq": 0,
+      "timestamp": "2026-12-13T00:00:00Z"
+    },
+    {
+      "amount": 1,
+      "kind": "budget_reserved",
+      "resource": "steps",
+      "run_id": "run-conformance-001",
+      "seq": 1,
+      "timestamp": "2026-12-13T00:00:01Z"
+    },
+    {
+      "args": {
+        "content": "hello",
+        "path": "notes.txt",
+        "side_effect": "write"
+      },
+      "args_hash": "a5f261c44404da7268f6242bc87716986360673968acfc67e36c9763e31c4bde",
+      "call_id": "call-1",
+      "kind": "tool_intent",
+      "name": "write_file",
+      "run_id": "run-conformance-001",
+      "seq": 2,
+      "timestamp": "2026-12-13T00:00:02Z"
+    },
+    {
+      "approval_id": "approval-1",
+      "args_hash": "a5f261c44404da7268f6242bc87716986360673968acfc67e36c9763e31c4bde",
+      "call_id": "call-1",
+      "decision": "require_approval",
+      "kind": "approval_pending",
+      "run_id": "run-conformance-001",
+      "seq": 3,
+      "timestamp": "2026-12-13T00:00:03Z"
+    },
+    {
+      "approval_id": "approval-1",
+      "args_hash": "a5f261c44404da7268f6242bc87716986360673968acfc67e36c9763e31c4bde",
+      "call_id": "call-1",
+      "decision": "approved",
+      "kind": "approval_resolved",
+      "run_id": "run-conformance-001",
+      "seq": 4,
+      "timestamp": "2026-12-13T00:00:04Z"
+    },
+    {
+      "call_id": "call-1",
+      "kind": "tool_outcome",
+      "output": {
+        "written": 5
+      },
+      "run_id": "run-conformance-001",
+      "seq": 5,
+      "timestamp": "2026-12-13T00:00:05Z"
+    },
+    {
+      "amount": 1,
+      "kind": "budget_settled",
+      "resource": "steps",
+      "run_id": "run-conformance-001",
+      "seq": 6,
+      "timestamp": "2026-12-13T00:00:06Z",
+      "usage": {
+        "steps": 1
+      }
+    },
+    {
+      "kind": "rollback_started",
+      "reason": "verification_failed",
+      "run_id": "run-conformance-001",
+      "seq": 7,
+      "target_seq": 1,
+      "timestamp": "2026-12-13T00:00:07Z"
+    },
+    {
+      "amount": 1,
+      "kind": "budget_released",
+      "resource": "per_tool",
+      "run_id": "run-conformance-001",
+      "seq": 8,
+      "timestamp": "2026-12-13T00:00:08Z"
+    },
+    {
+      "kind": "rollback_completed",
+      "run_id": "run-conformance-001",
+      "seq": 9,
+      "target_seq": 1,
+      "timestamp": "2026-12-13T00:00:09Z"
+    },
+    {
+      "data": {},
+      "kind": "run_finished",
+      "reason": "rolled_back",
+      "run_id": "run-conformance-001",
+      "seq": 10,
+      "timestamp": "2026-12-13T00:00:10Z"
+    }
+  ],
+  "sha256": "5e7f43b5dc6b000c3521fbb8877cfff4a493b17f3b582a53c69ae93930ae530d",
+  "version": 1
+}

@@ -1,0 +1,329 @@
+{
+  "vectors": [
+    {
+      "action": {
+        "args": {
+          "side_effect": "read"
+        },
+        "kind": "tool",
+        "name": "tool"
+      },
+      "approvals": [],
+      "deny_rule": false,
+      "expected": "allow",
+      "id": "default-read",
+      "mode": "default"
+    },
+    {
+      "action": {
+        "args": {},
+        "kind": "tool",
+        "name": "tool"
+      },
+      "approvals": [],
+      "deny_rule": false,
+      "expected": "allow",
+      "id": "default-no-effect",
+      "mode": "default"
+    },
+    {
+      "action": {
+        "args": {
+          "side_effect": "write"
+        },
+        "kind": "tool",
+        "name": "tool"
+      },
+      "approvals": [],
+      "deny_rule": false,
+      "expected": "allow",
+      "id": "default-write",
+      "mode": "default"
+    },
+    {
+      "action": {
+        "args": {
+          "side_effect": "execute"
+        },
+        "kind": "tool",
+        "name": "tool"
+      },
+      "approvals": [],
+      "deny_rule": false,
+      "expected": "allow",
+      "id": "default-execute",
+      "mode": "default"
+    },
+    {
+      "action": {
+        "args": {
+          "side_effect": "external"
+        },
+        "kind": "tool",
+        "name": "tool"
+      },
+      "approvals": [],
+      "deny_rule": false,
+      "expected": "require_approval",
+      "id": "default-external",
+      "mode": "default"
+    },
+    {
+      "action": {
+        "args": {
+          "side_effect": "read"
+        },
+        "kind": "tool",
+        "name": "tool"
+      },
+      "approvals": [],
+      "deny_rule": false,
+      "expected": "allow",
+      "id": "explore-read",
+      "mode": "explore"
+    },
+    {
+      "action": {
+        "args": {},
+        "kind": "tool",
+        "name": "tool"
+      },
+      "approvals": [],
+      "deny_rule": false,
+      "expected": "allow",
+      "id": "explore-no-effect",
+      "mode": "explore"
+    },
+    {
+      "action": {
+        "args": {
+          "side_effect": "write"
+        },
+        "kind": "tool",
+        "name": "tool"
+      },
+      "approvals": [],
+      "deny_rule": false,
+      "expected": "deny",
+      "id": "explore-write",
+      "mode": "explore"
+    },
+    {
+      "action": {
+        "args": {
+          "side_effect": "execute"
+        },
+        "kind": "tool",
+        "name": "tool"
+      },
+      "approvals": [],
+      "deny_rule": false,
+      "expected": "deny",
+      "id": "explore-execute",
+      "mode": "explore"
+    },
+    {
+      "action": {
+        "args": {
+          "side_effect": "external"
+        },
+        "kind": "tool",
+        "name": "tool"
+      },
+      "approvals": [],
+      "deny_rule": false,
+      "expected": "deny",
+      "id": "explore-external",
+      "mode": "explore"
+    },
+    {
+      "action": {
+        "args": {
+          "side_effect": "read"
+        },
+        "kind": "tool",
+        "name": "tool"
+      },
+      "approvals": [],
+      "deny_rule": false,
+      "expected": "allow",
+      "id": "dont-ask-read",
+      "mode": "dont_ask"
+    },
+    {
+      "action": {
+        "args": {},
+        "kind": "tool",
+        "name": "tool"
+      },
+      "approvals": [],
+      "deny_rule": false,
+      "expected": "allow",
+      "id": "dont-ask-no-effect",
+      "mode": "dont_ask"
+    },
+    {
+      "action": {
+        "args": {
+          "side_effect": "write"
+        },
+        "kind": "tool",
+        "name": "tool"
+      },
+      "approvals": [],
+      "deny_rule": false,
+      "expected": "deny",
+      "id": "dont-ask-write",
+      "mode": "dont_ask"
+    },
+    {
+      "action": {
+        "args": {
+          "side_effect": "execute"
+        },
+        "kind": "tool",
+        "name": "tool"
+      },
+      "approvals": [],
+      "deny_rule": false,
+      "expected": "deny",
+      "id": "dont-ask-execute",
+      "mode": "dont_ask"
+    },
+    {
+      "action": {
+        "args": {
+          "side_effect": "external"
+        },
+        "kind": "tool",
+        "name": "tool"
+      },
+      "approvals": [],
+      "deny_rule": false,
+      "expected": "deny",
+      "id": "dont-ask-external",
+      "mode": "dont_ask"
+    },
+    {
+      "action": {
+        "args": {
+          "side_effect": "read"
+        },
+        "kind": "tool",
+        "name": "tool"
+      },
+      "approvals": [],
+      "deny_rule": true,
+      "expected": "deny",
+      "id": "deny-read",
+      "mode": "default"
+    },
+    {
+      "action": {
+        "args": {
+          "side_effect": "external"
+        },
+        "kind": "tool",
+        "name": "tool"
+      },
+      "approvals": [],
+      "deny_rule": true,
+      "expected": "deny",
+      "id": "deny-external",
+      "mode": "default"
+    },
+    {
+      "action": {
+        "args": {},
+        "kind": "tool",
+        "name": "tool"
+      },
+      "approvals": [],
+      "deny_rule": true,
+      "expected": "deny",
+      "id": "deny-no-effect",
+      "mode": "default"
+    },
+    {
+      "action": {
+        "args": {
+          "side_effect": "external",
+          "to": "a@example.test"
+        },
+        "kind": "tool",
+        "name": "send"
+      },
+      "approvals": [
+        [
+          "send",
+          "52e05ae078e7b6d5d6be74d83dd2664a89af04018d937898779db8d1f797d2a9"
+        ]
+      ],
+      "deny_rule": false,
+      "expected": "allow",
+      "id": "approved-external",
+      "mode": "default"
+    },
+    {
+      "action": {
+        "args": {
+          "side_effect": "external",
+          "to": "b@example.test"
+        },
+        "kind": "tool",
+        "name": "send"
+      },
+      "approvals": [
+        [
+          "send",
+          "52e05ae078e7b6d5d6be74d83dd2664a89af04018d937898779db8d1f797d2a9"
+        ]
+      ],
+      "deny_rule": false,
+      "expected": "require_approval",
+      "id": "approval-arg-mismatch",
+      "mode": "default"
+    },
+    {
+      "action": {
+        "args": {
+          "path": "a",
+          "side_effect": "write"
+        },
+        "kind": "tool",
+        "name": "write"
+      },
+      "approvals": [
+        [
+          "write",
+          "c900691c851cfda8d16b8f00c53f79c6b77d094ab263b72221c1a36279639ddf"
+        ]
+      ],
+      "deny_rule": false,
+      "expected": "allow",
+      "id": "approved-write-default",
+      "mode": "default"
+    },
+    {
+      "action": {
+        "args": {
+          "path": "a",
+          "side_effect": "write"
+        },
+        "kind": "tool",
+        "name": "write"
+      },
+      "approvals": [
+        [
+          "write",
+          "c900691c851cfda8d16b8f00c53f79c6b77d094ab263b72221c1a36279639ddf"
+        ]
+      ],
+      "deny_rule": false,
+      "expected": "deny",
+      "id": "approved-write-explore-still-denied",
+      "mode": "explore"
+    }
+  ],
+  "version": 1
+}
