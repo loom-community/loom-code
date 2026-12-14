@@ -146,8 +146,9 @@ fn sessions_json(root: &Path) -> String {
                 return None;
             }
             let meta = read_meta(&entry.path());
+            let id = entry.file_name().to_string_lossy().into_owned();
             Some(json!({
-                "id": entry.file_name().to_string_lossy(),
+                "id": id,
                 "created_at": meta.get("created_at").cloned().unwrap_or(Value::Null),
                 "parent_id": parent_of(&meta),
             }))
@@ -165,7 +166,18 @@ fn sessions_json(root: &Path) -> String {
                     .cmp(b["id"].as_str().unwrap_or_default())
             })
     });
-    json!({"sessions": sessions}).to_string()
+    let mut tree = sessions.clone();
+    for child in &sessions {
+        if let Some(parent) = child["parent_id"].as_str()
+            && let Some(node) = tree.iter_mut().find(|n| n["id"] == parent)
+        {
+            let children = node["children"].as_array_mut();
+            if let Some(children) = children {
+                children.push(child["id"].clone());
+            }
+        }
+    }
+    json!({"sessions": sessions, "tree": tree}).to_string()
 }
 fn session_json(root: &Path, id: &str) -> Value {
     let dir = root.join(id);
@@ -196,7 +208,22 @@ fn session_json(root: &Path, id: &str) -> Value {
         .filter(|e| e["kind"].as_str().is_some_and(|k| k.starts_with("budget_")))
         .cloned()
         .collect::<Vec<_>>();
-    json!({"id": id, "meta": meta, "parent_id": parent_of(&meta), "journal": journal, "approvals": approvals, "budget": budget})
+    let parent_id = parent_of(&meta);
+    let children = fs::read_dir(root)
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| {
+            let e = e.ok()?;
+            if !e.file_type().ok()?.is_dir() {
+                return None;
+            }
+            let m = read_meta(&e.path());
+            (parent_of(&m).as_str() == Some(id))
+                .then(|| e.file_name().to_string_lossy().into_owned())
+        })
+        .collect::<Vec<_>>();
+    json!({"id": id, "meta": meta, "parent_id": parent_id, "children": children, "journal": journal, "approvals": approvals, "budget": budget})
 }
 pub fn serve(listener: TcpListener, state: StudioState) -> std::io::Result<()> {
     for mut stream in listener.incoming().flatten() {

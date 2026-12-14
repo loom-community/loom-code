@@ -123,7 +123,8 @@ pub fn scrub_env(env: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     env.iter()
         .filter(|(k, _)| {
             let upper = k.to_ascii_uppercase();
-            !(upper.contains("SECRET")
+            !(upper.contains("API_KEY")
+                || upper.contains("SECRET")
                 || upper.contains("TOKEN")
                 || upper.contains("PASSWORD")
                 || upper.contains("PRIVATE_KEY")

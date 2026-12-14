@@ -127,6 +127,7 @@ function renderDetail(data) {
     ['events', journal.length],
     ['approvals', (data.approvals || []).length],
     ['budget events', (data.budget || []).length],
+    ['children', (data.children || []).join(', ') || 'none'],
   ];
   metaEl.replaceChildren();
   for (const [key, value] of rows) {
