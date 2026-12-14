@@ -1,3 +1,4 @@
+mod rollback;
 use crate::{
     Event,
     budget::{Budget, Limits},
@@ -38,10 +39,8 @@ pub struct AgentLoop {
     history: Vec<Value>,
     mode: RuntimeMode,
     grants: Vec<(String, String)>,
-    once: Vec<(String, String)>,
     approval: ApprovalChoice,
     approval_requests: Option<UnboundedSender<(String, oneshot::Sender<ApprovalChoice>)>>,
-    undo_stack: Vec<(u64, Vec<write_tools::Snapshot>)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,6 +112,35 @@ struct Call {
     args: Value,
 }
 
+fn matches_authorization(identity: &(String, String), call: &Call) -> bool {
+    call.name == identity.0 && canonical_hash(&call.args) == identity.1
+}
+
+#[test]
+fn substitution_after_approval_is_rejected() {
+    let mut c = Call {
+        id: "test".into(),
+        name: "edit_file".into(),
+        args: json!({"path":"a","old":"b","new":"c"}),
+    };
+    let identity = (c.name.clone(), canonical_hash(&c.args));
+    assert!(matches_authorization(&identity, &c));
+    c.args["new"] = json!("changed");
+    assert!(!matches_authorization(&identity, &c));
+    c.args["new"] = json!("c");
+    c.name = "write_file".into();
+    assert!(!matches_authorization(&identity, &c));
+}
+
+fn isolated_worktree(root: &Path) -> bool {
+    let Ok(repo) = git2::Repository::open(root) else {
+        return false;
+    };
+    repo.is_worktree()
+        && repo.workdir().and_then(|p| p.canonicalize().ok()) == root.canonicalize().ok()
+        && git2::Worktree::open_from_repository(&repo).is_ok_and(|w| w.validate().is_ok())
+}
+
 impl AgentLoop {
     pub fn new(
         root: PathBuf,
@@ -123,46 +151,6 @@ impl AgentLoop {
         events: UnboundedSender<Event>,
     ) -> Self {
         let history = conversation(&session.history);
-        let mut undo_stack = Vec::new();
-        for event in &session.history {
-            if event["kind"] == "tool_outcome" {
-                if let Some(items) = event["data"]["snapshots"].as_array() {
-                    let mut snapshots = Vec::new();
-                    for item in items {
-                        if let (Some(path), Some(after_hash)) =
-                            (item["path"].as_str(), item["after_hash"].as_str())
-                        {
-                            let before_hash = item["before_hash"].as_str();
-                            let before = before_hash.and_then(|hash| {
-                                if hash.len() != 64 || !hash.bytes().all(|c| c.is_ascii_hexdigit())
-                                {
-                                    return None;
-                                }
-                                let contents =
-                                    std::fs::read(session.dir.join("snapshots").join(hash)).ok()?;
-                                use sha2::Digest;
-                                (format!("{:x}", sha2::Sha256::digest(&contents)) == hash)
-                                    .then_some(contents)
-                            });
-                            if before_hash.is_some() && before.is_none() {
-                                snapshots.clear();
-                                break;
-                            }
-                            snapshots.push(write_tools::Snapshot {
-                                path: path.into(),
-                                before,
-                                after_hash: after_hash.into(),
-                            });
-                        }
-                    }
-                    if !snapshots.is_empty() {
-                        undo_stack.push((event["seq"].as_u64().unwrap_or(0), snapshots));
-                    }
-                }
-            } else if event["kind"] == "rollback_completed" && event["reason"] == "completed" {
-                undo_stack.pop();
-            }
-        }
         Self {
             root,
             provider,
@@ -173,14 +161,20 @@ impl AgentLoop {
             history,
             mode: RuntimeMode::Default,
             grants: Vec::new(),
-            once: Vec::new(),
             approval: ApprovalChoice::Deny,
             approval_requests: None,
-            undo_stack,
         }
     }
     pub fn set_mode(&mut self, mode: RuntimeMode) {
+        self.grants.clear();
         self.mode = mode;
+        let label = match mode {
+            RuntimeMode::Default => "default",
+            RuntimeMode::AcceptEdits => "acceptEdits",
+            RuntimeMode::Plan => "plan",
+            RuntimeMode::Autonomous => "autonomous",
+        };
+        self.emit(Event::Status(format!("mode: {label}")));
     }
     pub fn set_approval(&mut self, approval: ApprovalChoice) {
         self.approval = approval;
@@ -245,11 +239,15 @@ impl AgentLoop {
             self.record("run_started", json!({"data":{"prompt":"/undo"}}))?;
             let outcome = self.undo()?;
             self.record("run_finished",json!({"reason":outcome.stop_reason,"data":{"answer":outcome.answer,"detail":outcome.detail}}))?;
+            self.emit(Event::Assistant(outcome.detail.clone()));
+            self.emit(Event::Stopped(outcome.stop_reason.clone()));
             return Ok(outcome);
         }
         if let Some(rest) = prompt.trim().strip_prefix("/mode ") {
-            self.mode = RuntimeMode::parse(rest)?;
+            let mode = RuntimeMode::parse(rest)?;
+            self.set_mode(mode);
             self.record("checkpoint_saved", json!({"data":{"permission_mode":rest}}))?;
+            self.emit(Event::Stopped("completed".into()));
             return Ok(Outcome {
                 stop_reason: "completed".into(),
                 answer: format!("mode: {rest}"),
@@ -358,27 +356,19 @@ impl AgentLoop {
     }
 
     fn undo(&mut self) -> Result<Outcome> {
-        let (reason, detail) = if let Some((seq, snapshots)) = self.undo_stack.last().cloned() {
-            self.record("rollback_started", json!({"target_seq":seq}))?;
-            match write_tools::undo(&self.root, &snapshots) {
-                Ok(()) => {
-                    self.record(
-                        "rollback_completed",
-                        json!({"target_seq":seq,"reason":"completed"}),
-                    )?;
-                    self.undo_stack.pop();
-                    ("completed", "rollback completed".to_owned())
-                }
-                Err(error) => {
-                    self.record(
-                        "rollback_completed",
-                        json!({"target_seq":seq,"reason":"failed","data":{"error":error}}),
-                    )?;
-                    ("policy_denied", error)
-                }
-            }
+        let (reason, detail) = if self.mode == RuntimeMode::Plan {
+            ("policy_denied", "plan mode refuses rollback".into())
         } else {
-            ("policy_denied", "no recent write in this process".into())
+            let history = crate::journal::verify(self.session.dir.join("journal.jsonl"))?;
+            match rollback::undo(
+                &self.root,
+                &self.session.dir.join("snapshots"),
+                &history,
+                &mut self.session.journal,
+            )? {
+                Ok(()) => ("completed", "rollback completed".to_owned()),
+                Err(e) => ("policy_denied", e),
+            }
         };
         Ok(Outcome {
             stop_reason: reason.into(),
@@ -410,6 +400,12 @@ impl AgentLoop {
                 || !(tools::validate(name, &args) || write_tools::validate(name, &args))
                 || validated.iter().any(|c: &Call| c.id == id)
             {
+                let logged = if args.is_object() {
+                    args.clone()
+                } else {
+                    json!({"invalid":args})
+                };
+                self.record("tool_intent",json!({"name":name,"call_id":id,"args":logged,"args_hash":canonical_hash(&logged),"decision":"deny","reason":"invalid arguments"}))?;
                 return Ok(State::Stop("policy_denied", "invalid tool call".into()));
             }
             let deny = args["path"]
@@ -448,61 +444,87 @@ impl AgentLoop {
                 }
                 let hash = canonical_hash(&c.args);
                 let identity = (c.name.clone(), hash.clone());
-                let approved = if self.once.contains(&identity) || self.grants.contains(&identity) {
+                let preview = match write_tools::preview(&self.root, &c.name, &c.args) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        self.record("tool_intent",json!({"name":c.name,"call_id":c.id,"args":c.args,"args_hash":hash,"decision":"deny","reason":e}))?;
+                        return Ok(State::Stop("policy_denied", e));
+                    }
+                };
+                self.emit(Event::Status(
+                    self.provider.redact(&format!("diff:\n{preview}")),
+                ));
+                let approval_id = uuid::Uuid::new_v4().to_string();
+                self.record("approval_pending",json!({"approval_id":approval_id,"call_id":c.id,"args_hash":hash,"data":{"name":c.name,"sandbox":write_tools::sandbox_status(),"class":if c.name=="run_command"{write_tools::command_class(&c.args)}else{"write"}}}))?;
+                let approved = if self.grants.contains(&identity) {
+                    self.record("approval_resolved",json!({"approval_id":approval_id,"call_id":c.id,"args_hash":hash,"decision":"approved","data":{"choice":"standing reuse"}}))?;
                     true
                 } else {
-                    let approval_id = uuid::Uuid::new_v4().to_string();
-                    self.record("approval_pending",json!({"approval_id":approval_id,"call_id":c.id,"args_hash":hash,"data":{"name":c.name,"class":if c.name == "run_command" { write_tools::command_class(&c.args) } else { "write" },"sandbox":"unavailable; no kernel isolation"}}))?;
-                    let choice =
-                        if self.mode == RuntimeMode::Plan || self.mode == RuntimeMode::Autonomous {
-                            ApprovalChoice::Deny
-                        } else if self.mode == RuntimeMode::AcceptEdits
-                            && matches!(c.name.as_str(), "edit_file" | "write_file" | "apply_patch")
+                    let choice = if self.mode == RuntimeMode::Plan {
+                        ApprovalChoice::Deny
+                    } else if self.mode == RuntimeMode::Autonomous {
+                        if matches!(c.name.as_str(), "edit_file" | "write_file" | "apply_patch")
+                            && isolated_worktree(&self.root)
                         {
                             ApprovalChoice::Once
-                        } else if let Some(requests) = &self.approval_requests {
-                            let (answer, response) = oneshot::channel();
-                            let summary = format!(
-                                "Approve {} [{}] args={} ? y=once s=standing n=deny",
-                                c.name, hash, c.args
-                            );
-                            self.emit(Event::ApprovalRequested {
-                                id: approval_id.clone(),
-                                name: c.name.clone(),
-                                args_hash: hash.clone(),
-                                summary: summary.clone(),
-                            });
-                            if requests.send((summary, answer)).is_ok() {
-                                timeout(Duration::from_secs(120), response)
-                                    .await
-                                    .ok()
-                                    .and_then(Result::ok)
-                                    .unwrap_or(ApprovalChoice::Deny)
-                            } else {
-                                ApprovalChoice::Deny
-                            }
                         } else {
-                            self.approval
-                        };
+                            ApprovalChoice::Deny
+                        }
+                    } else if self.mode == RuntimeMode::AcceptEdits
+                        && matches!(c.name.as_str(), "edit_file" | "write_file" | "apply_patch")
+                    {
+                        ApprovalChoice::Once
+                    } else if let Some(requests) = &self.approval_requests {
+                        let (answer, response) = oneshot::channel();
+                        let summary = format!(
+                            "Approve {} [{}]\n{}\nSandbox: {}\ny=once s=standing n=deny",
+                            c.name,
+                            hash,
+                            self.provider.redact(&preview),
+                            write_tools::sandbox_status()
+                        );
+                        self.emit(Event::ApprovalRequested {
+                            id: approval_id.clone(),
+                            name: c.name.clone(),
+                            args_hash: hash.clone(),
+                            summary: summary.clone(),
+                        });
+                        if requests.send((summary, answer)).is_ok() {
+                            timeout(
+                                b.remaining()
+                                    .unwrap_or(Duration::MAX)
+                                    .min(Duration::from_secs(120)),
+                                response,
+                            )
+                            .await
+                            .ok()
+                            .and_then(Result::ok)
+                            .unwrap_or(ApprovalChoice::Deny)
+                        } else {
+                            ApprovalChoice::Deny
+                        }
+                    } else {
+                        std::mem::replace(&mut self.approval, ApprovalChoice::Deny)
+                    };
                     self.record("approval_resolved",json!({"approval_id":approval_id,"call_id":c.id,"args_hash":hash,"decision":if choice == ApprovalChoice::Deny {"rejected"} else {"approved"},"data":{"choice":format!("{choice:?}")}}))?;
                     if choice == ApprovalChoice::Standing {
                         self.grants.push(identity.clone());
                     }
-                    if choice == ApprovalChoice::Once {
-                        self.once.push(identity.clone());
-                    }
                     choice != ApprovalChoice::Deny
                 };
+                if let Err(r) = b.check() {
+                    return self.exhausted(b, r, None);
+                }
                 if !approved
-                    || (!self.grants.contains(&identity) && !self.once.contains(&identity))
-                    || b.check().is_err()
+                    || !matches_authorization(&identity, &c)
+                    || write_tools::preview(&self.root, &c.name, &c.args).as_ref() != Ok(&preview)
                 {
                     self.record("tool_intent",json!({"name":c.name,"call_id":c.id,"args_hash":hash,"args":c.args,"decision":"deny"}))?;
                     return Ok(State::Stop("policy_denied", c.name));
                 }
-                self.record("tool_intent",json!({"name":c.name,"call_id":c.id,"args_hash":hash,"args":c.args,"decision":"approved"}))?;
-                if let Some(index) = self.once.iter().position(|grant| grant == &identity) {
-                    self.once.remove(index);
+                self.record("tool_intent",json!({"name":c.name,"call_id":c.id,"approval_id":approval_id,"args_hash":hash,"args":c.args,"decision":"approved"}))?;
+                if let Err(r) = b.check() {
+                    return self.exhausted(b, r, None);
                 }
                 let result = write_tools::execute(
                     &self.root,
@@ -518,14 +540,10 @@ impl AgentLoop {
                     ),
                 };
                 let records: Vec<Value> = snapshots.iter().map(|s| json!({"path":s.path,"before_hash":s.before.as_ref().map(|b| {use sha2::Digest;format!("{:x}",sha2::Sha256::digest(b))}),"after_hash":s.after_hash})).collect();
-                let event = self.session.journal.append(
+                self.session.journal.append(
                     "tool_outcome",
                     json!({"call_id":c.id,"output":output,"data":{"snapshots":records}}),
                 )?;
-                if !snapshots.is_empty() {
-                    self.undo_stack
-                        .push((event["seq"].as_u64().unwrap(), snapshots));
-                }
                 messages.push(json!({"role":"tool","tool_call_id":c.id,"content":self.provider.redact(&output.to_string())}));
                 continue;
             }

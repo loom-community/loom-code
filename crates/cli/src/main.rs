@@ -1,8 +1,16 @@
-use std::{collections::BTreeMap, env, fs, path::PathBuf, process::ExitCode};
+use std::{
+    collections::BTreeMap,
+    env, fs,
+    io::{self, BufRead},
+    path::PathBuf,
+    process::ExitCode,
+    thread,
+};
 
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
 use loom_core::{
+    Event,
     budget::Limits,
     journal,
     loop_state::{AgentLoop, ApprovalChoice, RuntimeMode},
@@ -11,7 +19,10 @@ use loom_core::{
 };
 use serde::Deserialize;
 use serde_json::json;
-use tokio::{runtime::Runtime, sync::mpsc::unbounded_channel};
+use tokio::{
+    runtime::Runtime,
+    sync::{mpsc::unbounded_channel, oneshot},
+};
 
 /// Explore and edit a trusted workspace with approval-gated mutations.
 #[derive(Parser)]
@@ -32,9 +43,60 @@ struct Args {
     /// Permission tier: default, acceptEdits, plan, autonomous (autonomous refuses writes without sandbox).
     #[arg(long, default_value = "default")]
     permission_mode: String,
-    /// Headless approval choice: deny (default), once, standing. Use only for trusted tasks.
-    #[arg(long, default_value = "deny")]
+    /// Headless approval choice: deny (default), once, standing, or prompt to answer on stdin.
+    #[arg(long, default_value = "deny", value_parser = ["deny", "once", "standing", "prompt"])]
     approval: String,
+}
+
+fn choice_from_line(line: Option<&str>) -> ApprovalChoice {
+    line.and_then(|line| ApprovalChoice::parse(line.trim()).ok())
+        .unwrap_or(ApprovalChoice::Deny)
+}
+
+fn resolve_approval(input: &mut impl BufRead) -> ApprovalChoice {
+    let mut line = String::new();
+    match input.read_line(&mut line) {
+        Ok(0) | Err(_) => ApprovalChoice::Deny,
+        Ok(_) => choice_from_line(Some(&line)),
+    }
+}
+
+fn is_budget_warning(event: &Event) -> bool {
+    matches!(event, Event::Status(status) if status.starts_with("Budget warning"))
+}
+
+/// Core owns the deadline. A detached OS thread lets the CLI exit on timeout
+/// even if a pipe supplying stdin stays open forever.
+fn spawn_headless_approvals(
+    mut requests: tokio::sync::mpsc::UnboundedReceiver<(String, oneshot::Sender<ApprovalChoice>)>,
+) {
+    thread::spawn(move || {
+        while let Some((summary, answer)) = requests.blocking_recv() {
+            if answer.is_closed() {
+                break;
+            }
+            let summary = summary
+                .strip_suffix("\ny=once s=standing n=deny")
+                .unwrap_or(&summary);
+            eprintln!("{summary}\nEnter once, standing, or deny:");
+            if answer
+                .send(resolve_approval(&mut io::stdin().lock()))
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+}
+
+async fn headless_events(mut events: tokio::sync::mpsc::UnboundedReceiver<Event>) {
+    while let Some(event) = events.recv().await {
+        if is_budget_warning(&event)
+            && let Event::Status(status) = event
+        {
+            eprintln!("{status}");
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -115,12 +177,17 @@ fn run(args: Args) -> Result<u8> {
         return Ok(0);
     }
     let config = Config::load(args.profile)?;
+    let approval = if args.approval == "prompt" {
+        None
+    } else {
+        Some(ApprovalChoice::parse(&args.approval)?)
+    };
     Runtime::new()?.block_on(start(
         config,
         args.prompt,
         args.resume,
         RuntimeMode::parse(&args.permission_mode)?,
-        ApprovalChoice::parse(&args.approval)?,
+        approval,
     ))
 }
 
@@ -129,7 +196,7 @@ async fn start(
     prompt: Option<String>,
     resume: bool,
     mode: RuntimeMode,
-    approval: ApprovalChoice,
+    approval: Option<ApprovalChoice>,
 ) -> Result<u8> {
     let rates = config.rates();
     let model = config.provider.model.clone();
@@ -143,10 +210,18 @@ async fn start(
     let (events, event_rx) = unbounded_channel();
     let mut agent = AgentLoop::new(root, provider, session, config.limits, rates, events);
     agent.set_mode(mode);
-    agent.set_approval(approval);
     if let Some(prompt) = prompt {
-        drop(event_rx);
-        let outcome = agent.run(prompt).await.context("agent run failed")?;
+        match approval {
+            Some(choice) => agent.set_approval(choice),
+            None => {
+                let (requests, request_rx) = unbounded_channel();
+                agent.set_approval_requests(requests);
+                spawn_headless_approvals(request_rx);
+            }
+        }
+        let run = async move { agent.run(prompt).await };
+        let (outcome, ()) = tokio::join!(run, headless_events(event_rx));
+        let outcome = outcome.context("agent run failed")?;
         println!("{}", serde_json::to_string(&outcome)?);
         return Ok(match outcome.stop_reason.as_str() {
             "completed" => 0,
@@ -160,6 +235,9 @@ async fn start(
     let (prompts, mut prompt_rx) = unbounded_channel();
     let (approval_tx, approval_rx) = unbounded_channel();
     agent.set_approval_requests(approval_tx);
+    if let Some(choice) = approval {
+        agent.set_approval(choice);
+    }
     let worker = async {
         while let Some(prompt) = prompt_rx.recv().await {
             agent.run(prompt).await.context("agent run failed")?;
@@ -195,5 +273,51 @@ mod tests {
         assert_eq!(config.limits.wall_s, None);
         assert_eq!(config.limits.tokens, Some(123));
         Ok(())
+    }
+
+    #[test]
+    fn approval_lines_accept_only_exact_choices() {
+        assert_eq!(choice_from_line(Some("once")), ApprovalChoice::Once);
+        assert_eq!(
+            choice_from_line(Some(" standing \n")),
+            ApprovalChoice::Standing
+        );
+        assert_eq!(choice_from_line(Some("deny")), ApprovalChoice::Deny);
+        assert_eq!(choice_from_line(Some("yes")), ApprovalChoice::Deny);
+        assert_eq!(choice_from_line(Some("")), ApprovalChoice::Deny);
+        assert_eq!(choice_from_line(None), ApprovalChoice::Deny);
+    }
+
+    #[test]
+    fn approval_eof_and_invalid_input_deny_without_hanging() {
+        let mut input = &b"maybe\nonce\n"[..];
+        assert_eq!(resolve_approval(&mut input), ApprovalChoice::Deny);
+        assert_eq!(resolve_approval(&mut input), ApprovalChoice::Once);
+        assert_eq!(resolve_approval(&mut input), ApprovalChoice::Deny);
+    }
+
+    #[test]
+    fn headless_events_surface_only_budget_warnings() {
+        assert!(is_budget_warning(&Event::Status(
+            "Budget warning: 80%".into()
+        )));
+        assert!(!is_budget_warning(&Event::Status(
+            "Requesting model".into()
+        )));
+        assert!(!is_budget_warning(&Event::Assistant(
+            "Budget warning: 80%".into()
+        )));
+        assert!(!is_budget_warning(&Event::Usage {
+            context: 1,
+            budget: 80
+        }));
+    }
+
+    #[test]
+    fn prompt_approval_is_accepted_for_headless_runs() {
+        let args =
+            Args::try_parse_from(["loom-code", "-p", "task", "--approval", "prompt"]).unwrap();
+        assert_eq!(args.approval, "prompt");
+        assert!(Args::try_parse_from(["loom-code", "--approval", "bogus"]).is_err());
     }
 }

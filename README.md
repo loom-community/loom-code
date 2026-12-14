@@ -67,6 +67,16 @@ Linux M2 measurement (2026-12-14, Linux 5.15.0-171-generic x86_64, Rust 1.100.1,
 | Agent RSS | **7,628 kB (~7.45 MiB)** | `/proc/<pid>/status` `VmRSS`, sampled when a temporary loopback provider accepted the first request and held the connection. Single point-in-time observation. |
 | Stripped binary | **8,558,296 bytes (8.2 MiB)** | `stat` and `ls -lh target/release/loom-code`. |
 
+macOS M2 remeasurement (2026-12-14, Apple M5 Mac17,3, 16 GiB RAM, macOS 27.2 arm64, Rust 1.99.1, `cargo build --release --locked`, thin LTO, one codegen unit, `strip = true`):
+
+| Metric | Result | Method |
+| --- | --- | --- |
+| Fresh-process `--version` | **14 ms median** | `time target/release/loom-code --version` over five launches. Samples were 430, 14, 15, 13 and 11 ms. OS caches were left intact. |
+| Single-session RSS | **10,624 KiB (10.38 MiB)** | Release headless `-p` session through the local manual-model bridge, sampled with `ps -o pid=,rss=,comm= -p "$PID"` at the first provider request. |
+| Stripped binary | **6.2M (6,553,440 bytes)** | `ls -lh target/release/loom-code` and `stat -f %z target/release/loom-code`. |
+
+The local model-channel E2E used a disposable Git repository and no provider credential. It changed `src/lib.rs`, ran the real `cargo test` with **2 tests passing**, staged only that file, created commit `a3dc4b2`, and recorded 67 verified journal events. The subsequent `--continue -p /undo` returned `completed`, restored the source, and recorded one `rollback_started` plus one `rollback_completed`. The bridge process ended with a provider error while waiting for a final narrative response after the commit, so the final model-answer leg remains unverified. The complete retained evidence is in `target/m2-live/summary.json` and is not committed.
+
 ## Verify
 
 ```sh

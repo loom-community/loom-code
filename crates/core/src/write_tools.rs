@@ -4,10 +4,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::{Read, Write},
+    io::Write,
     path::{Component, Path, PathBuf},
-    process::{Command, Stdio},
-    time::{Duration, Instant},
 };
 
 pub fn mutating(name: &str) -> bool {
@@ -19,7 +17,8 @@ pub fn mutating(name: &str) -> bool {
 
 fn valid_path(path: &str) -> bool {
     !path.is_empty()
-        && !path.contains('\0')
+        && !path.chars().any(char::is_control)
+        && !path.split('/').any(|s| s.is_empty() || s == ".")
         && !tools::sensitive(Path::new(path))
         && Path::new(path)
             .components()
@@ -122,6 +121,9 @@ fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 fn bytes(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    if fs::symlink_metadata(path).is_ok_and(|m| !m.is_file() || m.len() > 8 * 1024 * 1024) {
+        return Err("not a regular file or too large".into());
+    }
     match fs::read(path) {
         Ok(b) if b.len() <= 8 * 1024 * 1024 => Ok(Some(b)),
         Ok(_) => Err("file too large".into()),
@@ -133,11 +135,18 @@ fn bytes(path: &Path) -> Result<Option<Vec<u8>>, String> {
 fn atomic_write(path: &Path, content: &[u8]) -> Result<(), String> {
     let temp = path.with_file_name(format!(".loom-{}", uuid::Uuid::new_v4()));
     let result = (|| {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)
-            .map_err(|e| e.to_string())?;
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temp).map_err(|e| e.to_string())?;
+        if let Ok(meta) = fs::metadata(path) {
+            file.set_permissions(meta.permissions())
+                .map_err(|e| e.to_string())?;
+        }
         file.write_all(content).map_err(|e| e.to_string())?;
         file.sync_all().map_err(|e| e.to_string())?;
         fs::rename(&temp, path).map_err(|e| e.to_string())
@@ -163,6 +172,70 @@ pub fn execute(
     if name == "git_commit" {
         return Ok((commit(root, args)?, vec![]));
     }
+    let prepared = prepare(root, name, args)?;
+    fs::create_dir_all(store).map_err(|e| e.to_string())?;
+    if !fs::symlink_metadata(store).is_ok_and(|m| m.is_dir()) {
+        return Err("invalid snapshot store".into());
+    }
+    let mut snapshots = Vec::new();
+    for (rel, _path, before, next) in &prepared {
+        if let Some(data) = before {
+            let hash = digest(data);
+            let dest = store.join(&hash);
+            match bytes(&dest)? {
+                Some(stored) if stored != *data => return Err("corrupt snapshot".into()),
+                Some(_) => (),
+                None => atomic_write(&dest, data)?,
+            }
+        }
+        snapshots.push(Snapshot {
+            path: rel.clone(),
+            before: before.clone(),
+            after_hash: digest(next.as_bytes()),
+        });
+        // Validate all paths and snapshots before any write. Recheck symlink before mutation.
+    }
+    for (index, (rel, _, before, next)) in prepared.iter().enumerate() {
+        let result = (|| {
+            let path = confined(root, rel, true)?;
+            if bytes(&path)? != *before {
+                return Err("file changed before mutation".into());
+            }
+            atomic_write(&path, next.as_bytes())
+        })();
+        if let Err(e) = result {
+            let mut failures = Vec::new();
+            for snapshot in snapshots[..index].iter().rev() {
+                let rollback = (|| {
+                    let path = confined(root, &snapshot.path, true)?;
+                    if bytes(&path)?.as_deref().map(digest).as_ref() != Some(&snapshot.after_hash) {
+                        return Err("file changed during rollback".into());
+                    }
+                    match &snapshot.before {
+                        Some(b) => atomic_write(&path, b),
+                        None => fs::remove_file(path).map_err(|e| e.to_string()),
+                    }
+                })();
+                if let Err(error) = rollback {
+                    failures.push(error);
+                }
+            }
+            return Err(if failures.is_empty() {
+                e
+            } else {
+                format!("{e}; rollback failed: {}", failures.join("; "))
+            });
+        }
+    }
+    let summary: Vec<_> = snapshots.iter().map(|s| json!({"path":s.path,"before":s.before.as_ref().map(|b| digest(b)),"after":s.after_hash})).collect();
+    Ok((
+        json!({"ok":true,"output":summary,"error":null,"truncated":false}),
+        snapshots,
+    ))
+}
+
+type Prepared = (String, PathBuf, Option<Vec<u8>>, String);
+fn prepare(root: &Path, name: &str, args: &Value) -> Result<Vec<Prepared>, String> {
     let changes: Vec<(String, Option<String>, String)> = match name {
         "edit_file" => vec![(
             args["path"].as_str().unwrap().into(),
@@ -181,11 +254,11 @@ pub fn execute(
     for (rel, old, replacement) in changes {
         if prepared
             .iter()
-            .any(|(prior, _, _, _): &(String, PathBuf, Option<Vec<u8>>, String)| prior == &rel)
+            .any(|(prior, _, _, _): &Prepared| Path::new(prior) == Path::new(&rel))
         {
             return Err("duplicate path".into());
         }
-        let path = confined(root, &rel, name == "write_file" || name == "apply_patch")?;
+        let path = confined(root, &rel, name == "write_file")?;
         let before = bytes(&path)?;
         let current = match &before {
             Some(b) => std::str::from_utf8(b).map_err(|_| "binary file refused")?,
@@ -193,7 +266,13 @@ pub fn execute(
         };
         let next = match old {
             Some(old) => {
-                if old.is_empty() || current.matches(&old).count() != 1 {
+                if name == "apply_patch" && current != old {
+                    return Err("complete-file patch does not match entire file".into());
+                }
+                if old.is_empty()
+                    || !current.contains(&old)
+                    || current.find(&old) != current.rfind(&old)
+                {
                     return Err("replacement must match exactly once".into());
                 }
                 current.replacen(&old, &replacement, 1)
@@ -205,57 +284,15 @@ pub fn execute(
                 replacement
             }
         };
+        if next.len() > 8 * 1024 * 1024 || current.contains('\0') || next.contains('\0') {
+            return Err("binary file or oversized content refused".into());
+        }
         prepared.push((rel, path, before, next));
     }
     if prepared.is_empty() {
         return Err("empty patch".into());
     }
-    fs::create_dir_all(store).map_err(|e| e.to_string())?;
-    let mut snapshots = Vec::new();
-    for (rel, _path, before, next) in &prepared {
-        if let Some(data) = before {
-            let hash = digest(data);
-            let dest = store.join(&hash);
-            if !dest.exists() {
-                atomic_write(&dest, data)?;
-            }
-        }
-        snapshots.push(Snapshot {
-            path: rel.clone(),
-            before: before.clone(),
-            after_hash: digest(next.as_bytes()),
-        });
-        // Validate all paths and snapshots before any write. Recheck symlink before mutation.
-    }
-    let mut applied = Vec::new();
-    for (rel, _, before, next) in prepared {
-        let path = confined(root, &rel, true)?;
-        if bytes(&path)? != before {
-            return Err("file changed before mutation".into());
-        }
-        if let Err(e) = atomic_write(&path, next.as_bytes()) {
-            for snapshot in applied.iter().rev() {
-                let snapshot: &Snapshot = snapshot;
-                if let Ok(path) = confined(root, &snapshot.path, true) {
-                    match &snapshot.before {
-                        Some(b) => {
-                            let _ = atomic_write(&path, b);
-                        }
-                        None => {
-                            let _ = fs::remove_file(path);
-                        }
-                    }
-                }
-            }
-            return Err(e);
-        }
-        applied.push(snapshots.iter().find(|s| s.path == rel).unwrap().clone());
-    }
-    let summary: Vec<_> = snapshots.iter().map(|s| json!({"path":s.path,"before":s.before.as_ref().map(|b| digest(b)),"after":s.after_hash})).collect();
-    Ok((
-        json!({"ok":true,"output":summary,"error":null,"truncated":false}),
-        snapshots,
-    ))
+    Ok(prepared)
 }
 
 pub fn undo(root: &Path, snapshots: &[Snapshot]) -> Result<(), String> {
@@ -279,7 +316,7 @@ pub fn undo(root: &Path, snapshots: &[Snapshot]) -> Result<(), String> {
 // Refuses rename, binary, offset/context ambiguity, and duplicate files.
 fn parse_patch(patch: &str) -> Result<Vec<(String, Option<String>, String)>, String> {
     let mut out = Vec::new();
-    let mut lines = patch.lines().peekable();
+    let mut lines = patch.lines();
     while let Some(header) = lines.next() {
         let rel = header.strip_prefix("--- a/").ok_or("expected --- a/path")?;
         if !valid_path(rel)
@@ -298,177 +335,189 @@ fn parse_patch(patch: &str) -> Result<Vec<(String, Option<String>, String)>, Str
         let new_count: usize = new_count.parse().map_err(|_| "invalid new count")?;
         let mut old = String::new();
         let mut new = String::new();
-        while let Some(line) = lines.peek().copied() {
-            if line.starts_with("--- ") {
-                break;
-            }
-            let line = lines.next().unwrap();
-            let (prefix, body) = line.split_at(1);
-            match prefix {
-                "-" => {
-                    old.push_str(body);
-                    old.push('\n')
-                }
-                "+" => {
-                    new.push_str(body);
-                    new.push('\n')
-                }
-                " " => {
+        let (mut old_seen, mut new_seen) = (0usize, 0usize);
+        while old_seen < old_count || new_seen < new_count {
+            let line = lines.next().ok_or("truncated patch hunk")?;
+            let body = line.get(1..).ok_or("invalid patch hunk")?;
+            match line.as_bytes().first() {
+                Some(b'-') => {
                     old.push_str(body);
                     old.push('\n');
+                    old_seen += 1;
+                }
+                Some(b'+') => {
                     new.push_str(body);
-                    new.push('\n')
+                    new.push('\n');
+                    new_seen += 1;
+                }
+                Some(b' ') => {
+                    old.push_str(body);
+                    old.push('\n');
+                    old_seen += 1;
+                    new.push_str(body);
+                    new.push('\n');
+                    new_seen += 1;
                 }
                 _ => return Err("invalid patch hunk".into()),
             }
+            if old_seen > old_count || new_seen > new_count {
+                return Err("patch hunk count mismatch".into());
+            }
         }
-        if old.is_empty() || old.lines().count() != old_count || new.lines().count() != new_count {
-            return Err("patch hunk count mismatch or empty old content".into());
+        if old.is_empty() {
+            return Err("empty old content".into());
         }
         out.push((rel.into(), Some(old), new));
     }
     Ok(out)
 }
 
-pub fn command_class(args: &Value) -> &'static str {
-    let argv = args["argv"].as_array();
-    let program = argv
-        .and_then(|a| a.first())
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let all = argv
-        .map(|a| {
-            a.iter()
-                .filter_map(Value::as_str)
-                .collect::<Vec<_>>()
-                .join(" ")
-        })
-        .unwrap_or_default();
-    if [
-        "rm", "sudo", "dd", "mkfs", "shutdown", "reboot", "sh", "bash", "zsh", "python", "python3",
-        "perl", "node", "eval",
-    ]
-    .contains(&program)
-        || all.contains(" -c ")
-        || all.contains(" --delete")
-    {
-        "destructive"
-    } else if ["curl", "wget", "ssh", "scp", "git"].contains(&program)
-        && (program != "git" || all.contains("push") || all.contains("fetch"))
-    {
-        "network"
-    } else if [
-        "cat", "ls", "pwd", "grep", "rg", "git", "head", "tail", "wc",
-    ]
-    .contains(&program)
-    {
-        "read"
-    } else {
-        "write"
+/// Render a bounded, human-readable preview of a mutating call without writing anything.
+pub fn preview(root: &Path, name: &str, args: &Value) -> Result<String, String> {
+    if !validate(name, args) {
+        return Err("invalid arguments".into());
     }
+    if name == "run_command" {
+        root.canonicalize().map_err(|e| e.to_string())?;
+        return Ok(bounded(&format!(
+            "argv: {}\ncwd: {}\ntimeout: {}s",
+            args["argv"],
+            args["cwd"].as_str().unwrap_or("."),
+            args["timeout_s"].as_u64().unwrap_or(10)
+        )));
+    }
+    if name == "git_commit" {
+        let repo = repository(root)?;
+        let index = repo.index().map_err(|e| e.to_string())?;
+        validate_index(&index)?;
+        let head = repo.head().ok().and_then(|h| h.peel_to_tree().ok());
+        let diff = repo
+            .diff_tree_to_index(head.as_ref(), Some(&index), None)
+            .map_err(|e| e.to_string())?;
+        if diff.deltas().len() == 0 {
+            return Err("no staged changes".into());
+        }
+        let mut output = format!(
+            "Commit message: {}\nStaged changes:\n",
+            args["message"].as_str().unwrap()
+        );
+        diff.print(git2::DiffFormat::Patch, |_, _, line| {
+            if output.len() < PREVIEW_LIMIT {
+                if matches!(line.origin(), '+' | '-' | ' ') {
+                    output.push(line.origin());
+                }
+                output.push_str(&bounded(&String::from_utf8_lossy(line.content())));
+            }
+            true
+        })
+        .map_err(|e| e.to_string())?;
+        return Ok(bounded(&output));
+    }
+    let prepared = prepare(root, name, args)?;
+    let mut output = String::new();
+    for (rel, _, before, next) in prepared {
+        let mut patch = git2::Patch::from_buffers(
+            before.as_deref().unwrap_or_default(),
+            Some(Path::new(&rel)),
+            next.as_bytes(),
+            Some(Path::new(&rel)),
+            None,
+        )
+        .map_err(|e| e.to_string())?;
+        patch
+            .print(&mut |_, _, line| {
+                if output.len() < PREVIEW_LIMIT {
+                    if matches!(line.origin(), '+' | '-' | ' ') {
+                        output.push(line.origin());
+                    }
+                    output.push_str(&bounded(&String::from_utf8_lossy(line.content())));
+                }
+                true
+            })
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(bounded(&output))
 }
 
-fn command(root: &Path, args: &Value) -> Result<Value, String> {
-    // No shell interpretation, and no claim of sandboxing. Run only with explicit human approval.
-    let cwd = args["cwd"].as_str().unwrap_or(".");
-    let dir = if cwd == "." {
-        root.canonicalize().map_err(|e| e.to_string())?
-    } else {
-        confined_dir(root, cwd)?
-    };
-    let argv: Vec<_> = args["argv"]
+const PREVIEW_LIMIT: usize = 64 * 1024;
+fn bounded(text: &str) -> String {
+    let mut output = String::new();
+    for c in text.chars() {
+        if output.len() + c.len_utf8() > PREVIEW_LIMIT - 32 {
+            output.push_str("\n[preview truncated]\n");
+            break;
+        }
+        if c == '\n' || c == '\t' || !c.is_control() {
+            output.push(c);
+        } else {
+            output.push('�');
+        }
+    }
+    output
+}
+
+fn valid_hash(hash: &str) -> bool {
+    hash.len() == 64
+        && hash
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Validate every journal record and every referenced content-addressed blob.
+pub fn restore(store: &Path, records: &Value) -> Result<Vec<Snapshot>, String> {
+    let items = records
         .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_str().unwrap())
-        .collect();
-    if command_class(args) == "destructive" {
-        return Err("destructive or interpreter command refused".into());
-    }
-    if argv[0].contains('/') || argv[0].contains('\\') {
-        return Err("program paths refused".into());
-    }
-    if !matches!(
-        argv.as_slice(),
-        ["echo", ..] | ["git", "status"] | ["git", "diff"] | ["git", "log"]
-    ) && !(argv.as_slice() == ["cargo", "test"] && root.join("Cargo.toml").is_file())
-    {
-        return Err("command not on MVP allowlist".into());
-    }
-    let mut child = Command::new(argv[0]);
-    child
-        .args(&argv[1..])
-        .current_dir(dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .env_clear();
-    for (k, v) in std::env::vars() {
-        let upper = k.to_ascii_uppercase();
-        if matches!(
-            k.as_str(),
-            "PATH" | "HOME" | "LANG" | "TERM" | "TMPDIR" | "CARGO_HOME" | "RUSTUP_HOME"
-        ) && !["KEY", "TOKEN", "SECRET", "PASSWORD", "AUTH", "CREDENTIAL"]
+        .filter(|a| !a.is_empty())
+        .ok_or("empty or invalid snapshot records")?;
+    let mut snapshots: Vec<Snapshot> = Vec::new();
+    for item in items {
+        let path = item["path"]
+            .as_str()
+            .filter(|p| valid_path(p))
+            .ok_or("invalid snapshot path")?;
+        if snapshots
             .iter()
-            .any(|x| upper.contains(x))
+            .any(|s| Path::new(&s.path) == Path::new(path))
         {
-            child.env(k, v);
+            return Err("duplicate snapshot path".into());
         }
+        let after_hash = item["after_hash"]
+            .as_str()
+            .filter(|h| valid_hash(h))
+            .ok_or("invalid after hash")?;
+        let before = match item.get("before_hash") {
+            Some(Value::Null) => None,
+            Some(Value::String(hash)) if valid_hash(hash) => {
+                let path = store.join(hash);
+                if !fs::symlink_metadata(&path)
+                    .map_err(|e| e.to_string())?
+                    .file_type()
+                    .is_file()
+                {
+                    return Err("snapshot is not a regular file".into());
+                }
+                let data = bytes(&path)?.ok_or("missing snapshot")?;
+                if digest(&data) != *hash {
+                    return Err("snapshot hash mismatch".into());
+                }
+                Some(data)
+            }
+            _ => return Err("invalid before hash".into()),
+        };
+        snapshots.push(Snapshot {
+            path: path.into(),
+            before,
+            after_hash: after_hash.into(),
+        });
     }
-    let mut child = child.spawn().map_err(|e| e.to_string())?;
-    let mut stdout = child.stdout.take().unwrap();
-    let mut stderr = child.stderr.take().unwrap();
-    let reader_out = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = std::io::Read::take(&mut stdout, 65537).read_to_end(&mut buf);
-        buf
-    });
-    let reader_err = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = std::io::Read::take(&mut stderr, 65537).read_to_end(&mut buf);
-        buf
-    });
-    let deadline = Instant::now() + Duration::from_secs(args["timeout_s"].as_u64().unwrap_or(10));
-    loop {
-        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
-            let mut out = reader_out.join().map_err(|_| "stdout reader failed")?;
-            let mut err = reader_err.join().map_err(|_| "stderr reader failed")?;
-            let truncated = out.len() > 65536 || err.len() > 65536;
-            out.truncate(65536);
-            err.truncate(65536);
-            return Ok(
-                json!({"ok":status.success(),"output":{"stdout":String::from_utf8_lossy(&out),"stderr":String::from_utf8_lossy(&err),"exit_code":status.code()},"error":null,"truncated":truncated}),
-            );
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("command timeout".into());
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    Ok(snapshots)
 }
-fn confined_dir(root: &Path, rel: &str) -> Result<PathBuf, String> {
-    if !valid_path(rel) {
-        return Err("invalid cwd".into());
-    }
-    let mut path = root.canonicalize().map_err(|e| e.to_string())?;
-    for part in Path::new(rel).components() {
-        path.push(part);
-        if fs::symlink_metadata(&path)
-            .map_err(|e| e.to_string())?
-            .file_type()
-            .is_symlink()
-        {
-            return Err("symlink cwd".into());
-        }
-    }
-    if !path.is_dir() {
-        return Err("cwd is not a directory".into());
-    }
-    Ok(path)
-}
-fn commit(root: &Path, args: &Value) -> Result<Value, String> {
+
+mod command;
+use command::command;
+pub use command::{command_class, sandbox_status};
+
+fn repository(root: &Path) -> Result<git2::Repository, String> {
     let dir = root.join(".git");
     if !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) || dir.join("commondir").exists() {
         return Err("local git repository required".into());
@@ -482,14 +531,35 @@ fn commit(root: &Path, args: &Value) -> Result<Value, String> {
     {
         return Err("git root mismatch".into());
     }
-    let mut index = repo.index().map_err(|e| e.to_string())?;
-    let tree_id = index.write_tree().map_err(|e| e.to_string())?;
-    let tree = repo.find_tree(tree_id).map_err(|e| e.to_string())?;
-    for entry in tree.iter() {
-        if entry.name().is_some_and(|n| tools::sensitive(Path::new(n))) {
-            return Err("sensitive staged path".into());
+    Ok(repo)
+}
+
+fn validate_index(index: &git2::Index) -> Result<(), String> {
+    if index.has_conflicts() {
+        return Err("index has conflicts".into());
+    }
+    for entry in index.iter() {
+        let path = std::str::from_utf8(&entry.path).map_err(|_| "non UTF-8 staged path")?;
+        if !valid_path(path) {
+            return Err("sensitive or invalid staged path".into());
         }
     }
+    Ok(())
+}
+
+fn commit(root: &Path, args: &Value) -> Result<Value, String> {
+    let repo = repository(root)?;
+    let mut index = repo.index().map_err(|e| e.to_string())?;
+    validate_index(&index)?;
+    let head_tree = repo.head().ok().and_then(|h| h.peel_to_tree().ok());
+    let diff = repo
+        .diff_tree_to_index(head_tree.as_ref(), Some(&index), None)
+        .map_err(|e| e.to_string())?;
+    if diff.deltas().len() == 0 {
+        return Err("no staged changes".into());
+    }
+    let tree_id = index.write_tree().map_err(|e| e.to_string())?;
+    let tree = repo.find_tree(tree_id).map_err(|e| e.to_string())?;
     let parent = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
     if parent.as_ref().is_some_and(|p| p.tree_id() == tree_id) {
         return Err("no staged changes".into());
@@ -507,4 +577,398 @@ fn commit(root: &Path, args: &Value) -> Result<Value, String> {
         )
         .map_err(|e| e.to_string())?;
     Ok(json!({"ok":true,"output":id.to_string(),"error":null,"truncated":false}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use tempfile::tempdir;
+
+    fn setup() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("root");
+        let store = dir.path().join("store");
+        fs::create_dir_all(&root).unwrap();
+        (dir, root, store)
+    }
+
+    fn patch_one(rel: &str, old: &str, new: &str) -> String {
+        let oc = old.lines().count();
+        let nc = new.lines().count();
+        let mut s = format!("--- a/{rel}\n+++ b/{rel}\n@@ -1,{oc} +1,{nc} @@\n");
+        for l in old.lines() {
+            s.push_str(&format!("-{l}\n"));
+        }
+        for l in new.lines() {
+            s.push_str(&format!("+{l}\n"));
+        }
+        s
+    }
+
+    #[test]
+    fn reject_overlapping_matches() {
+        let (_d, root, store) = setup();
+        fs::write(root.join("a"), "aaa").unwrap();
+        assert!(
+            execute(
+                &root,
+                &store,
+                "edit_file",
+                &json!({"path":"a","old":"aa","new":"b"})
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn patch_requires_entire_file_and_rejects_aliases() {
+        let (_d, root, store) = setup();
+        fs::create_dir(root.join("src")).unwrap();
+        fs::write(root.join("src/a"), "a\nb\n").unwrap();
+        let partial = patch_one("src/a", "a\n", "c\n");
+        let aliases = patch_one("src/a", "a\nb\n", "c\n") + &patch_one("src/./a", "a\nb\n", "d\n");
+        for patch in [partial, aliases] {
+            let args = json!({"patch":patch});
+            assert!(preview(&root, "apply_patch", &args).is_err());
+            assert!(execute(&root, &store, "apply_patch", &args).is_err());
+        }
+        assert_eq!(fs::read(root.join("src/a")).unwrap(), b"a\nb\n");
+    }
+
+    #[test]
+    fn reject_corrupt_store_before_mutation() {
+        let (_d, root, store) = setup();
+        fs::create_dir(&store).unwrap();
+        fs::write(root.join("a"), "old").unwrap();
+        fs::write(store.join(digest(b"old")), "wrong").unwrap();
+        assert!(
+            execute(
+                &root,
+                &store,
+                "edit_file",
+                &json!({"path":"a","old":"old","new":"new"})
+            )
+            .is_err()
+        );
+        assert_eq!(fs::read(root.join("a")).unwrap(), b"old");
+    }
+
+    #[test]
+    fn edit_requires_unique_match() {
+        let (_d, root, store) = setup();
+        fs::write(root.join("a.txt"), "x x x").unwrap();
+        let args = json!({"path":"a.txt","old":"x","new":"y"});
+        assert!(execute(&root, &store, "edit_file", &args).is_err());
+        assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "x x x");
+    }
+
+    #[test]
+    fn write_file_needs_overwrite_flag() {
+        let (_d, root, store) = setup();
+        fs::write(root.join("a.txt"), "old").unwrap();
+        let args = json!({"path":"a.txt","content":"new","overwrite":false});
+        assert!(execute(&root, &store, "write_file", &args).is_err());
+        assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "old");
+    }
+
+    #[test]
+    fn patch_applies_multiple_files() {
+        let (_d, root, store) = setup();
+        fs::write(root.join("a.txt"), "a1\n").unwrap();
+        fs::write(root.join("b.txt"), "b1\n").unwrap();
+        let patch = format!(
+            "{}{}",
+            patch_one("a.txt", "a1\n", "a2\n"),
+            patch_one("b.txt", "b1\n", "b2\n")
+        );
+        let (out, snaps) = execute(&root, &store, "apply_patch", &json!({"patch":patch})).unwrap();
+        assert_eq!(out["ok"], true);
+        assert_eq!(snaps.len(), 2);
+        assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "a2\n");
+        assert_eq!(fs::read_to_string(root.join("b.txt")).unwrap(), "b2\n");
+    }
+
+    #[test]
+    fn patch_rejects_mismatched_header() {
+        let (_d, root, store) = setup();
+        fs::write(root.join("a.txt"), "a1\n").unwrap();
+        let patch = "--- a/a.txt\n+++ b/other.txt\n@@ -1,1 +1,1 @@\n-a1\n+a2\n";
+        assert!(execute(&root, &store, "apply_patch", &json!({"patch":patch})).is_err());
+        assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "a1\n");
+    }
+
+    #[test]
+    fn patch_rejects_duplicate_path() {
+        let (_d, root, store) = setup();
+        fs::write(root.join("a.txt"), "a1\n").unwrap();
+        let one = patch_one("a.txt", "a1\n", "a2\n");
+        let patch = format!("{one}{one}");
+        assert!(execute(&root, &store, "apply_patch", &json!({"patch":patch})).is_err());
+    }
+
+    #[test]
+    fn patch_rejects_count_mismatch() {
+        let (_d, root, store) = setup();
+        fs::write(root.join("a.txt"), "a1\n").unwrap();
+        let patch = "--- a/a.txt\n+++ b/a.txt\n@@ -1,5 +1,1 @@\n-a1\n+a2\n";
+        assert!(execute(&root, &store, "apply_patch", &json!({"patch":patch})).is_err());
+    }
+
+    #[test]
+    fn patch_empty_line_does_not_panic() {
+        let (_d, root, store) = setup();
+        fs::write(root.join("a.txt"), "a1\n").unwrap();
+        // A bare empty line inside the hunk must be rejected, not panic via split_at.
+        let patch = "--- a/a.txt\n+++ b/a.txt\n@@ -1,1 +1,1 @@\n\n+a2\n";
+        let res = std::panic::catch_unwind(|| {
+            execute(&root, &store, "apply_patch", &json!({"patch":patch}))
+        });
+        assert!(res.is_ok(), "must not panic");
+        assert!(res.unwrap().is_err());
+    }
+
+    #[test]
+    fn patch_non_ascii_prefix_does_not_panic() {
+        let (_d, root, store) = setup();
+        fs::write(root.join("a.txt"), "a1\n").unwrap();
+        let patch = "--- a/a.txt\n+++ b/a.txt\n@@ -1,1 +1,1 @@\n\u{00e9}bad\n+a2\n";
+        let res = std::panic::catch_unwind(|| {
+            execute(&root, &store, "apply_patch", &json!({"patch":patch}))
+        });
+        assert!(res.is_ok(), "must not panic");
+        assert!(res.unwrap().is_err());
+    }
+
+    #[test]
+    fn patch_deletion_line_starting_with_dashes() {
+        let (_d, root, store) = setup();
+        // Old content contains a line "-- separator" whose diff form is "--- separator".
+        fs::write(root.join("a.txt"), "-- separator\nkeep\n").unwrap();
+        let patch = "--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,1 @@\n--- separator\n keep\n";
+        let (_out, _snaps) =
+            execute(&root, &store, "apply_patch", &json!({"patch":patch})).unwrap();
+        assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "keep\n");
+    }
+
+    #[test]
+    fn patch_truncated_hunk_rejected() {
+        let (_d, root, store) = setup();
+        fs::write(root.join("a.txt"), "a1\n").unwrap();
+        let patch = "--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,1 @@\n-a1\n";
+        assert!(execute(&root, &store, "apply_patch", &json!({"patch":patch})).is_err());
+    }
+
+    #[test]
+    fn patch_atomic_on_second_file_failure() {
+        let (_d, root, store) = setup();
+        fs::write(root.join("a.txt"), "a1\n").unwrap();
+        fs::write(root.join("b.txt"), "different\n").unwrap();
+        // First file valid, second file's old content does not match -> nothing written.
+        let patch = format!(
+            "{}{}",
+            patch_one("a.txt", "a1\n", "a2\n"),
+            patch_one("b.txt", "b1\n", "b2\n")
+        );
+        assert!(execute(&root, &store, "apply_patch", &json!({"patch":patch})).is_err());
+        assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "a1\n");
+        assert_eq!(
+            fs::read_to_string(root.join("b.txt")).unwrap(),
+            "different\n"
+        );
+    }
+
+    #[test]
+    fn patch_sensitive_path_rejected_without_partial_write() {
+        let (_d, root, store) = setup();
+        fs::write(root.join("a.txt"), "a1\n").unwrap();
+        let patch = format!(
+            "{}{}",
+            patch_one("a.txt", "a1\n", "a2\n"),
+            patch_one(".env", "x\n", "y\n")
+        );
+        assert!(execute(&root, &store, "apply_patch", &json!({"patch":patch})).is_err());
+        assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "a1\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn edit_preserves_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_d, root, store) = setup();
+        let p = root.join("script.sh");
+        fs::write(&p, "echo hi\n").unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        execute(
+            &root,
+            &store,
+            "edit_file",
+            &json!({"path":"script.sh","old":"hi","new":"bye"}),
+        )
+        .unwrap();
+        let mode = fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o755, "executable bit must survive atomic rewrite");
+    }
+
+    fn init_repo(root: &Path) -> git2::Repository {
+        let repo = git2::Repository::init(root).unwrap();
+        let mut cfg = repo.config().unwrap();
+        cfg.set_str("user.name", "Test").unwrap();
+        cfg.set_str("user.email", "test@example.com").unwrap();
+        repo
+    }
+
+    #[test]
+    fn commit_rejects_empty_staged_initial() {
+        let (_d, root, store) = setup();
+        let _repo = init_repo(&root);
+        let res = execute(&root, &store, "git_commit", &json!({"message":"init"}));
+        assert!(res.is_err(), "empty index must not produce an empty commit");
+    }
+
+    #[test]
+    fn commit_rejects_recursive_sensitive_staged() {
+        let (_d, root, store) = setup();
+        let repo = init_repo(&root);
+        fs::create_dir_all(root.join("nested/deep")).unwrap();
+        fs::write(root.join("nested/deep/.env"), "SECRET=1").unwrap();
+        fs::write(root.join("ok.txt"), "fine").unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_path(Path::new("nested/deep/.env")).unwrap();
+        index.add_path(Path::new("ok.txt")).unwrap();
+        index.write().unwrap();
+        let res = execute(&root, &store, "git_commit", &json!({"message":"add"}));
+        assert!(res.is_err(), "nested sensitive staged file must be refused");
+    }
+
+    #[test]
+    fn commit_rejects_no_staged_changes() {
+        let (_d, root, store) = setup();
+        let repo = init_repo(&root);
+        fs::write(root.join("a.txt"), "a").unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_path(Path::new("a.txt")).unwrap();
+        index.write().unwrap();
+        execute(&root, &store, "git_commit", &json!({"message":"first"})).unwrap();
+        let res = execute(&root, &store, "git_commit", &json!({"message":"second"}));
+        assert!(res.is_err());
+    }
+
+    #[test]
+    fn restore_loads_valid_records() {
+        let (_d, root, store) = setup();
+        fs::create_dir_all(&store).unwrap();
+        let before = b"old\n".to_vec();
+        let bh = digest(&before);
+        fs::write(store.join(&bh), &before).unwrap();
+        let ah = digest(b"new\n");
+        let records = json!([{"path":"a.txt","before_hash":bh,"after_hash":ah}]);
+        let snaps = restore(&store, &records).unwrap();
+        assert_eq!(snaps.len(), 1);
+        assert_eq!(snaps[0].path, "a.txt");
+        assert_eq!(snaps[0].before.as_deref(), Some(before.as_slice()));
+        assert_eq!(snaps[0].after_hash, ah);
+        let _ = root;
+    }
+
+    #[test]
+    fn restore_null_before_hash_means_new_file() {
+        let (_d, _root, store) = setup();
+        fs::create_dir_all(&store).unwrap();
+        let ah = digest(b"new\n");
+        let records = json!([{"path":"a.txt","before_hash":null,"after_hash":ah}]);
+        let snaps = restore(&store, &records).unwrap();
+        assert!(snaps[0].before.is_none());
+    }
+
+    #[test]
+    fn restore_rejects_corrupt_blob() {
+        let (_d, _root, store) = setup();
+        fs::create_dir_all(&store).unwrap();
+        let bh = digest(b"old\n");
+        fs::write(store.join(&bh), b"tampered").unwrap();
+        let records = json!([{"path":"a.txt","before_hash":bh,"after_hash":digest(b"new\n")}]);
+        assert!(restore(&store, &records).is_err());
+    }
+
+    #[test]
+    fn restore_rejects_bad_hash_format() {
+        let (_d, _root, store) = setup();
+        let records = json!([{"path":"a.txt","before_hash":"zz","after_hash":"short"}]);
+        assert!(restore(&store, &records).is_err());
+    }
+
+    #[test]
+    fn restore_rejects_invalid_path() {
+        let (_d, _root, store) = setup();
+        let records = json!([{"path":"../escape","before_hash":null,"after_hash":digest(b"x")}]);
+        assert!(restore(&store, &records).is_err());
+    }
+
+    #[test]
+    fn restore_rejects_non_array_and_empty() {
+        let (_d, _root, store) = setup();
+        assert!(restore(&store, &json!({})).is_err());
+        assert!(restore(&store, &json!([])).is_err());
+    }
+
+    #[test]
+    fn preview_rejects_invalid_args() {
+        let (_d, root, _store) = setup();
+        assert!(preview(&root, "edit_file", &json!({"path":"a.txt"})).is_err());
+        assert!(preview(&root, "bogus", &json!({})).is_err());
+    }
+
+    #[test]
+    fn preview_edit_shows_diff_without_writing() {
+        let (_d, root, store) = setup();
+        fs::write(root.join("a.txt"), "hello\n").unwrap();
+        let args = json!({"path":"a.txt","old":"hello","new":"world"});
+        let text = preview(&root, "edit_file", &args).unwrap();
+        assert!(text.contains("-hello"), "diff should show removal: {text}");
+        assert!(text.contains("+world"), "diff should show addition: {text}");
+        assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "hello\n");
+        assert!(!store.exists(), "preview must not create snapshot store");
+    }
+
+    #[test]
+    fn preview_command_shows_argv() {
+        let (_d, root, _store) = setup();
+        let args = json!({"argv":["cargo","test"],"cwd":".","timeout_s":10});
+        let text = preview(&root, "run_command", &args).unwrap();
+        assert!(text.contains("cargo"), "argv must be shown: {text}");
+        assert!(text.contains("test"), "argv must be shown: {text}");
+    }
+
+    #[test]
+    fn preview_commit_shows_staged() {
+        let (_d, root, store) = setup();
+        let repo = init_repo(&root);
+        fs::write(root.join("a.txt"), "staged content\n").unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_path(Path::new("a.txt")).unwrap();
+        index.write().unwrap();
+        let text = preview(&root, "git_commit", &json!({"message":"add a"})).unwrap();
+        assert!(
+            text.contains("staged content"),
+            "staged diff must be shown: {text}"
+        );
+        // No commit should have been created.
+        assert!(repo.head().is_err());
+        let _ = store;
+    }
+
+    #[test]
+    fn preview_is_bounded() {
+        let (_d, root, _store) = setup();
+        let big = "x".repeat(2 * 1024 * 1024);
+        fs::write(root.join("a.txt"), "small\n").unwrap();
+        let args = json!({"path":"a.txt","content":big,"overwrite":true});
+        let text = preview(&root, "write_file", &args).unwrap();
+        assert!(
+            text.len() <= 128 * 1024,
+            "preview must be bounded, got {} bytes",
+            text.len()
+        );
+    }
 }

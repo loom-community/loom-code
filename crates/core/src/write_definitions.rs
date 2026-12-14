@@ -25,7 +25,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         def(
             "run_command",
-            "Run argv without shell, limited to 30s. NOT sandboxed; requires explicit approval. No interpreter or destructive commands.",
+            "Run approved argv without shell, up to 30s. Allowed: cargo test, echo, git status/diff/log, git add -- <one safe file>. Stage edits explicitly before git_commit. OS sandbox availability is platform dependent.",
             json!({"argv":{"type":"array","items":{"type":"string"}},"cwd":{"type":"string"},"timeout_s":{"type":"integer","minimum":1,"maximum":30}}),
             &["argv"],
         ),
