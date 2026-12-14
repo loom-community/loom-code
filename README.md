@@ -1,6 +1,6 @@
-# loom-code · M1
+# loom-code · M2 preview
 
-A read-only Rust coding assistant. `loom-core` owns the model/tool loop, policy, budget and session journal. `loom-tui` renders core events using ratatui and crossterm. `loom-code` connects both or prints a single JSON result in headless mode. The workspace uses Rust 2024 and is licensed under [Apache-2.0](LICENSE).
+A Rust coding assistant with approval-gated write tools. `loom-core` owns the model/tool loop, policy, budget and session journal. `loom-tui` renders core events using ratatui and crossterm. `loom-code` connects both or prints a single JSON result in headless mode. The workspace uses Rust 2024 and is licensed under [Apache-2.0](LICENSE).
 
 ## Run
 
@@ -35,10 +35,17 @@ In the TUI, Enter submits, Ctrl+J or Alt+Enter inserts a newline, Up/Down at the
 
 Headless output includes `session_id`, `stop_reason`, `answer` and `detail`. Exit codes are 0 for completion, 2 for usage/configuration or local failure, 3 for budget exhaustion, 4 for a denied call and 5 for provider failure. Three consecutive empty responses, HTTP 429 or 502 end the request.
 
-## Read-only contract
+## M2 write contract and limits
+
+* `edit_file` replaces exactly one literal occurrence; `write_file` requires `overwrite: true` for existing files; `apply_patch` accepts only full-file, single-hunk unified diffs with accurate line counts (no rename, binary, partial hunks or new files). Paths are relative; sensitive names, traversal and symlinks are refused. Snapshots are stored by SHA-256 under the private session directory. `/undo` restores the most recent write **in the same running process** when its output has not changed; it does not revert git commits or commands.
+* The default permission mode asks in the TUI (`y` allow once, `s` standing for the exact same argument hash, `n` reject; timeouts deny); headless mode rejects writes unless `--approval once` or `--approval standing` is explicitly set on a **trusted invocation**. Headless approval is process-wide authorization, not an interactive confirmation. `--permission-mode acceptEdits` auto-allows file edits, not commands or commits; `plan` rejects all writes and logs a denied intent; `autonomous` refuses writes because sandbox isolation has not been implemented. The TUI accepts `/mode plan` or `/mode default` between tasks. Standing grants are keyed to exact tool name and canonical JSON argument hash, not a broad tool class.
+* `run_command` invokes argv directly (no shell) with a scrubbed environment, project-confined cwd, 30-second maximum and 64-KiB output caps; only `echo`, `cargo test`, and read-only `git status/diff/log` are allowed in this MVP. Commands are **not sandboxed**: Linux Landlock/seccomp are not integrated, and a tool's spawned process is not a security boundary. Journal approval events mark this degradation. Do not approve commands in untrusted workspaces. `git_commit` uses only the current git index, validates a one-line message and never pushes.
+* Approval is checked before dispatch and the exact digest is recorded in `approval_pending`, `approval_resolved` and `tool_intent`. Budgets are checked before each tool; once usage reaches 100%, no further tools execute. Journal redaction is best effort, not a guarantee against arbitrary secrets in tool arguments or source text. Git hooks are not executed by libgit2.
+
+## Read tools
 
 * `read_file` accepts a relative `path` and optional inclusive `start_line`/`end_line` (one-based). `glob` and `grep` take `pattern`. `git_status`, `git_diff` (optional `staged`) and `git_log` (optional `limit`) use libgit2. Results carry `ok`, `output`, `error` and `truncated`. Sensitive names including `.env` files are blocked. Filename filters and journal redaction cannot identify every secret in ordinary source files.
-* Arguments are validated before `explore` policy. A tool intent with a canonical argument digest precedes dispatch. Independent reads run concurrently. There are no shell or write tools, approval prompts, subagents or MCP support.
+* Arguments are validated before policy. A tool intent with a canonical argument digest precedes dispatch. Independent reads run concurrently. There are no subagents or MCP support.
 * Each prompt starts a new budget. A model turn and each tool dispatch reserve a step. Usage is settled after each response. For USD accounting set top-level `input_usd_per_million` and `output_usd_per_million` to your provider's prices and `limits.cost` to the USD cap. Without pricing, reported cost defaults to zero. An explicit limits object leaves unspecified dimensions unbounded. The UI warns at 80%. A request in flight can exceed token or cost limits. Wall time and the 30-second tool timeout are best effort. Blocking reads already in progress can finish in the background.
 * Sessions live under `~/.loom/code/projects/<path-hash>/sessions/<id>/` with `meta.json` and `journal.jsonl`. Hierarchical `AGENTS.md` instructions take precedence over a sibling `CLAUDE.md`. `--continue` verifies the journal and restores completed exchanges. `--audit` verifies without calling a provider. Chain fields live in event `data` to respect the closed upstream schema. The chain checks internal consistency. Without an external trusted digest it cannot attest authenticity or detect every truncation. Protect journals as private project data.
 
@@ -51,6 +58,14 @@ Measured on 2026-12-14 at `a0418da` on an Apple M5 (Mac17,3, 16 GiB RAM, macOS 2
 | Fresh-process startup | **14 ms median** | Bash `time target/release/loom-code --version` measured elapsed time for five consecutive launches. The samples in order were 893, 12, 12, 14 and 23 ms. OS caches were left intact. |
 | Single-session RSS | **10,528 KiB (10.28 MiB)** | Launched `target/release/loom-code --profile "$PROFILE" -p ping` with a local mock provider. Sampled `ps -o pid=,rss=,comm= -p "$PID"` for the CLI after the server received the first request and before it replied. This is a point-in-time reading. |
 | Stripped release binary | **6.0M (6,317,344 bytes)** | `ls -lh target/release/loom-code` and `stat -f %z target/release/loom-code` |
+
+Linux M2 measurement (2026-12-14, Linux 5.15.0-171-generic x86_64, Rust 1.100.1, `CARGO_BUILD_JOBS=2 cargo build --release --locked`, thin LTO, one codegen unit, strip enabled; OS cache warm):
+
+| Metric | Result | Method |
+| --- | --- | --- |
+| Fresh-process `--version` | **1.07 ms median** | Python `time.perf_counter_ns()` over 9 subprocess launches: 1.51, 1.07, 1.11, 0.96, 1.02, 1.43, 1.06, 0.96, 1.33 ms. Not a cache-flushed boot. |
+| Agent RSS | **7,628 kB (~7.45 MiB)** | `/proc/<pid>/status` `VmRSS`, sampled when a temporary loopback provider accepted the first request and held the connection. Single point-in-time observation. |
+| Stripped binary | **8,558,296 bytes (8.2 MiB)** | `stat` and `ls -lh target/release/loom-code`. |
 
 ## Verify
 

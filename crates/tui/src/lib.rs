@@ -1,4 +1,4 @@
-//! Event-driven read-only chat UI. Only core events add transcript entries.
+//! Event-driven chat UI. Core events add transcript entries and approval prompts.
 use anyhow::{Result, anyhow};
 use crossterm::{
     cursor::Show,
@@ -10,7 +10,7 @@ use crossterm::{
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
 use futures_util::StreamExt;
-use loom_core::Event;
+use loom_core::{Event, loop_state::ApprovalChoice};
 use ratatui::{
     Frame, Terminal,
     backend::CrosstermBackend,
@@ -21,7 +21,10 @@ use ratatui::{
 };
 use ratatui_textarea::TextArea;
 use std::io::stdout;
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use tokio::sync::{
+    mpsc::{UnboundedReceiver, UnboundedSender},
+    oneshot,
+};
 
 #[derive(Default)]
 struct App {
@@ -36,6 +39,7 @@ struct App {
     status: String,
     above_bottom: u16,
     page: u16,
+    approval_pending: bool,
 }
 
 fn clean(s: &str) -> String {
@@ -77,6 +81,13 @@ impl App {
                 }
             }
             Event::Status(status) => self.status = clean(&status),
+            Event::ApprovalRequested { summary, .. } => {
+                self.approval_pending = true;
+                self.transcript
+                    .push_line(Line::from("Approval required".yellow().bold()));
+                self.transcript.extend(Text::from(clean(&summary)).lines);
+                self.status = "approval pending: y once / s standing / n deny".into();
+            }
             Event::Usage { context, budget } => {
                 self.context = context;
                 self.budget = budget;
@@ -177,7 +188,7 @@ impl App {
             frame.render_widget(&self.input, inner);
         }
         let summary = format!(
-            "{} | read-only | context {} | budget {}% | {}",
+            "{} | context {} | budget {}% | {}",
             self.model, self.context, self.budget, self.status
         );
         frame.render_widget(
@@ -207,6 +218,7 @@ pub async fn run(
     model: String,
     prompts: UnboundedSender<String>,
     mut events: UnboundedReceiver<Event>,
+    mut approvals: UnboundedReceiver<(String, oneshot::Sender<ApprovalChoice>)>,
 ) -> Result<()> {
     enable_raw_mode()?;
     let _restore = Restore;
@@ -214,16 +226,35 @@ pub async fn run(
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout()))?;
     let mut input = EventStream::new();
     let mut app = App::new(model);
+    let mut pending: Option<oneshot::Sender<ApprovalChoice>> = None;
     loop {
         terminal.draw(|frame| app.draw(frame))?;
         tokio::select! {
+            request = approvals.recv(), if pending.is_none() => {
+                if let Some((_summary,answer)) = request { pending = Some(answer); }
+            },
             event = events.recv() => match event {
                 Some(event) => app.apply_event(event),
                 None => break,
             },
             event = input.next() => match event.transpose()? {
+                Some(Input::Key(key)) if pending.is_some() => {
+                    if key.kind != KeyEventKind::Release {
+                        let choice = match (key.code,key.modifiers) {
+                            (KeyCode::Char('y'),KeyModifiers::NONE) => Some(ApprovalChoice::Once),
+                            (KeyCode::Char('s'),KeyModifiers::NONE) => Some(ApprovalChoice::Standing),
+                            (KeyCode::Char('n'),KeyModifiers::NONE) | (KeyCode::Esc,_) => Some(ApprovalChoice::Deny),
+                            _ => None,
+                        };
+                        if let Some(choice) = choice {
+                            let _ = pending.take().unwrap().send(choice);
+                            app.approval_pending = false;
+                            app.status = format!("approval: {choice:?}");
+                        }
+                    }
+                },
                 Some(Input::Key(key)) if app.key(key,&prompts)? => break,
-                Some(Input::Paste(text)) => {app.input.insert_str(clean(&text));},
+                Some(Input::Paste(text)) if pending.is_none() => {app.input.insert_str(clean(&text));},
                 None => break,
                 _ => {}
             }
@@ -283,7 +314,7 @@ mod tests {
                 .iter()
                 .any(|c| c.symbol() == "a" && c.modifier.contains(Modifier::BOLD))
         );
-        assert!(screen(&mut app).contains("read-only"));
+        assert!(screen(&mut app).contains("context"));
     }
     #[test]
     fn submitting_multiline_input_records_history_and_clears_editor() {
@@ -316,9 +347,7 @@ mod tests {
             budget: 80,
         });
         app.apply_event(Event::Status("thinking".into()));
-        assert!(
-            screen(&mut app).contains("model-x | read-only | context 42 | budget 80% | thinking")
-        );
+        assert!(screen(&mut app).contains("model-x | context 42 | budget 80% | thinking"));
         app.apply_event(Event::Stopped("done".into()));
         assert!(screen(&mut app).contains("stopped: done"));
     }

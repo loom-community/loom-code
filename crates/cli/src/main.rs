@@ -5,7 +5,7 @@ use clap::Parser;
 use loom_core::{
     budget::Limits,
     journal,
-    loop_state::AgentLoop,
+    loop_state::{AgentLoop, ApprovalChoice, RuntimeMode},
     provider::{Profile, Provider},
     session::Session,
 };
@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::json;
 use tokio::{runtime::Runtime, sync::mpsc::unbounded_channel};
 
-/// Explore the current workspace in read-only mode.
+/// Explore and edit a trusted workspace with approval-gated mutations.
 #[derive(Parser)]
 #[command(name = "loom-code", version)]
 struct Args {
@@ -29,6 +29,12 @@ struct Args {
     /// Verify a journal and print a summary without opening a session.
     #[arg(long, value_name = "FILE", exclusive = true)]
     audit: Option<PathBuf>,
+    /// Permission tier: default, acceptEdits, plan, autonomous (autonomous refuses writes without sandbox).
+    #[arg(long, default_value = "default")]
+    permission_mode: String,
+    /// Headless approval choice: deny (default), once, standing. Use only for trusted tasks.
+    #[arg(long, default_value = "deny")]
+    approval: String,
 }
 
 #[derive(Deserialize)]
@@ -109,10 +115,22 @@ fn run(args: Args) -> Result<u8> {
         return Ok(0);
     }
     let config = Config::load(args.profile)?;
-    Runtime::new()?.block_on(start(config, args.prompt, args.resume))
+    Runtime::new()?.block_on(start(
+        config,
+        args.prompt,
+        args.resume,
+        RuntimeMode::parse(&args.permission_mode)?,
+        ApprovalChoice::parse(&args.approval)?,
+    ))
 }
 
-async fn start(config: Config, prompt: Option<String>, resume: bool) -> Result<u8> {
+async fn start(
+    config: Config,
+    prompt: Option<String>,
+    resume: bool,
+    mode: RuntimeMode,
+    approval: ApprovalChoice,
+) -> Result<u8> {
     let rates = config.rates();
     let model = config.provider.model.clone();
     let key =
@@ -124,6 +142,8 @@ async fn start(config: Config, prompt: Option<String>, resume: bool) -> Result<u
     drop(key);
     let (events, event_rx) = unbounded_channel();
     let mut agent = AgentLoop::new(root, provider, session, config.limits, rates, events);
+    agent.set_mode(mode);
+    agent.set_approval(approval);
     if let Some(prompt) = prompt {
         drop(event_rx);
         let outcome = agent.run(prompt).await.context("agent run failed")?;
@@ -138,6 +158,8 @@ async fn start(config: Config, prompt: Option<String>, resume: bool) -> Result<u
     }
 
     let (prompts, mut prompt_rx) = unbounded_channel();
+    let (approval_tx, approval_rx) = unbounded_channel();
+    agent.set_approval_requests(approval_tx);
     let worker = async {
         while let Some(prompt) = prompt_rx.recv().await {
             agent.run(prompt).await.context("agent run failed")?;
@@ -145,7 +167,7 @@ async fn start(config: Config, prompt: Option<String>, resume: bool) -> Result<u
         Ok(())
     };
     tokio::select! {
-        result = loom_tui::run(model, prompts, event_rx) => result,
+        result = loom_tui::run(model, prompts, event_rx, approval_rx) => result,
         result = worker => result,
     }?;
     Ok(0)

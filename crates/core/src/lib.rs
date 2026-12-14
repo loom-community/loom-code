@@ -6,6 +6,8 @@ pub mod policy;
 pub mod provider;
 pub mod session;
 pub mod tools;
+pub mod write_definitions;
+pub mod write_tools;
 
 use serde::{Deserialize, Serialize};
 
@@ -14,6 +16,15 @@ pub enum Event {
     User(String),
     Assistant(String),
     Status(String),
-    Usage { context: u64, budget: u8 },
+    Usage {
+        context: u64,
+        budget: u8,
+    },
+    ApprovalRequested {
+        id: String,
+        name: String,
+        args_hash: String,
+        summary: String,
+    },
     Stopped(String),
 }

@@ -174,6 +174,9 @@ impl Journal {
             history,
         ))
     }
+    pub fn next_seq(&self) -> u64 {
+        self.seq as u64
+    }
     pub fn add_secret(&mut self, secret: &str) {
         if !secret.is_empty() {
             self.secrets.push(secret.to_owned())
