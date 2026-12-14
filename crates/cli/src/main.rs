@@ -2,7 +2,7 @@ use std::{
     collections::BTreeMap,
     env, fs,
     io::{self, BufRead},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::ExitCode,
     thread,
 };
@@ -12,6 +12,7 @@ use clap::Parser;
 use loom_core::{
     Event,
     budget::Limits,
+    fork::fork_session,
     journal,
     loop_state::{AgentLoop, ApprovalChoice, RuntimeMode},
     provider::{Profile, Provider},
@@ -34,6 +35,9 @@ struct Args {
     /// Resume the latest session in this workspace.
     #[arg(long = "continue")]
     resume: bool,
+    /// Fork an existing session: <session-id>[@<seq>] (default: fork at the latest event).
+    #[arg(long, value_name = "SESSION[@SEQ]", conflicts_with = "resume")]
+    fork: Option<String>,
     /// Load a JSON profile (default: $HOME/.loom/code/profile.json).
     #[arg(long, value_name = "FILE")]
     profile: Option<PathBuf>,
@@ -51,6 +55,27 @@ struct Args {
 fn choice_from_line(line: Option<&str>) -> ApprovalChoice {
     line.and_then(|line| ApprovalChoice::parse(line.trim()).ok())
         .unwrap_or(ApprovalChoice::Deny)
+}
+
+/// Parsed `--fork` target: a parent session id and an optional inclusive journal seq.
+#[derive(Debug, PartialEq, Eq)]
+struct ForkSpec {
+    session_id: String,
+    seq: Option<u64>,
+}
+
+fn parse_fork(value: &str) -> Result<ForkSpec> {
+    let (id, seq) = match value.split_once('@') {
+        Some((id, seq)) => (
+            id,
+            Some(seq.parse::<u64>().context("invalid fork sequence")?),
+        ),
+        None => (value, None),
+    };
+    let session_id = uuid::Uuid::parse_str(id)
+        .context("invalid fork session id")?
+        .to_string();
+    Ok(ForkSpec { session_id, seq })
 }
 
 fn resolve_approval(input: &mut impl BufRead) -> ApprovalChoice {
@@ -176,6 +201,7 @@ fn run(args: Args) -> Result<u8> {
         println!("{summary}");
         return Ok(0);
     }
+    let fork = args.fork.as_deref().map(parse_fork).transpose()?;
     let config = Config::load(args.profile)?;
     let approval = if args.approval == "prompt" {
         None
@@ -186,15 +212,30 @@ fn run(args: Args) -> Result<u8> {
         config,
         args.prompt,
         args.resume,
+        fork,
         RuntimeMode::parse(&args.permission_mode)?,
         approval,
     ))
+}
+
+/// Open a forked child session for `--fork`.
+fn open_fork_session(_root: &Path, _spec: ForkSpec) -> Result<Session> {
+    let parent =
+        Session::open_by_id(_root, &_spec.session_id).context("cannot open fork parent session")?;
+    let seq = _spec
+        .seq
+        .unwrap_or_else(|| parent.history.len().saturating_sub(1) as u64);
+    let instructions = parent.instructions.clone();
+    Ok(fork_session(&parent, seq)
+        .context("cannot fork session")?
+        .into_session(instructions))
 }
 
 async fn start(
     config: Config,
     prompt: Option<String>,
     resume: bool,
+    fork: Option<ForkSpec>,
     mode: RuntimeMode,
     approval: Option<ApprovalChoice>,
 ) -> Result<u8> {
@@ -204,7 +245,10 @@ async fn start(
         env::var(&config.provider.key_env).context("provider key environment variable missing")?;
     let provider = Provider::new(config.provider).context("invalid provider configuration")?;
     let root = env::current_dir()?;
-    let mut session = Session::open(&root, resume).context("cannot open session")?;
+    let mut session = match fork {
+        Some(spec) => open_fork_session(&root, spec)?,
+        None => Session::open(&root, resume).context("cannot open session")?,
+    };
     session.journal.add_secret(&key);
     drop(key);
     let (events, event_rx) = unbounded_channel();
@@ -311,6 +355,42 @@ mod tests {
             context: 1,
             budget: 80
         }));
+    }
+
+    #[test]
+    fn fork_spec_parses_id_with_optional_seq() {
+        let id = "0b9d6c4e-1f2a-4c3d-9e8f-7a6b5c4d3e2f";
+        assert_eq!(
+            parse_fork(id).unwrap(),
+            ForkSpec {
+                session_id: id.into(),
+                seq: None
+            }
+        );
+        assert_eq!(
+            parse_fork(&format!("{id}@7")).unwrap(),
+            ForkSpec {
+                session_id: id.into(),
+                seq: Some(7)
+            }
+        );
+        for bad in [
+            "not-a-uuid",
+            "",
+            &format!("{id}@"),
+            &format!("{id}@x"),
+            &format!("{id}@1@2"),
+        ] {
+            assert!(parse_fork(bad).is_err(), "accepted {bad:?}");
+        }
+    }
+
+    #[test]
+    fn fork_flag_conflicts_with_continue() {
+        let id = "0b9d6c4e-1f2a-4c3d-9e8f-7a6b5c4d3e2f";
+        let args = Args::try_parse_from(["loom-code", "-p", "task", "--fork", id]).unwrap();
+        assert_eq!(args.fork.as_deref(), Some(id));
+        assert!(Args::try_parse_from(["loom-code", "--fork", id, "--continue"]).is_err());
     }
 
     #[test]

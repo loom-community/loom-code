@@ -21,6 +21,47 @@ impl Session {
             resume,
         )
     }
+
+    /// Open a known session without changing the `latest` pointer or journal.
+    pub fn open_by_id(cwd: &Path, id: &str) -> Result<Self> {
+        let home = std::env::home_dir().context("home directory unavailable")?;
+        let cwd = cwd.canonicalize()?;
+        let root = cwd
+            .ancestors()
+            .find(|p| p.join(".git").exists())
+            .unwrap_or(&cwd);
+        use sha2::{Digest, Sha256};
+        let project = format!("{:x}", Sha256::digest(root.as_os_str().as_encoded_bytes()));
+        let (instructions, _sources) = instructions(root, &cwd)?;
+        let dir = home
+            .join(".loom/code/projects")
+            .join(&project)
+            .join("sessions")
+            .join(uuid::Uuid::parse_str(id)?.to_string());
+        let id = dir
+            .file_name()
+            .context("invalid session id")?
+            .to_string_lossy()
+            .into_owned();
+        let data: Value = serde_json::from_slice(&fs::read(dir.join("meta.json"))?)?;
+        ensure!(
+            data["id"] == id && data["project"] == project,
+            "session metadata mismatch"
+        );
+        let (journal, history) =
+            Journal::with_history(&dir.join("journal.jsonl"), id.clone(), false)?;
+        ensure!(
+            !history.is_empty() && history.iter().all(|e| e["run_id"] == id),
+            "session journal mismatch"
+        );
+        Ok(Self {
+            id,
+            dir,
+            journal,
+            history,
+            instructions,
+        })
+    }
     fn open_in(home: &Path, cwd: &Path, resume: bool) -> Result<Self> {
         use sha2::{Digest, Sha256};
         let cwd = cwd.canonicalize()?;

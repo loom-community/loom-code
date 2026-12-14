@@ -58,14 +58,44 @@ pub fn sandbox_status() -> &'static str {
             .status()
             .is_ok_and(|s| s.success())
         {
-            return "Linux bubblewrap (namespaces)";
+            return if linux_landlock_available() {
+                "Linux bubblewrap (namespaces); Landlock available"
+            } else {
+                "Linux bubblewrap (namespaces); Landlock unavailable"
+            };
         }
         if cfg!(target_os = "linux") {
-            "degraded: bubblewrap unavailable, Landlock/seccomp not enabled; explicit approval required"
+            linux_sandbox_status(false, linux_landlock_available())
         } else {
             "degraded: no OS sandbox; explicit approval required"
         }
     })
+}
+
+fn linux_sandbox_status(bwrap: bool, landlock: bool) -> &'static str {
+    match (bwrap, landlock) {
+        (true, true) => "Linux bubblewrap (namespaces); Landlock available",
+        (true, false) => "Linux bubblewrap (namespaces); Landlock unavailable",
+        (false, true) => {
+            "degraded: bubblewrap unavailable; Landlock available; explicit approval required"
+        }
+        (false, false) => {
+            "degraded: bubblewrap unavailable; Landlock unavailable; explicit approval required"
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_landlock_available() -> bool {
+    // Landlock is exposed through securityfs when the kernel has enabled it.
+    // Keep this probe side-effect free so status reporting is safe before approval.
+    Path::new("/sys/kernel/security/landlock").is_dir()
+        || Path::new("/sys/kernel/security/landlock/features").is_file()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn linux_landlock_available() -> bool {
+    false
 }
 
 fn confined_dir(root: &Path, rel: &str) -> Result<PathBuf, String> {
@@ -424,5 +454,42 @@ mod tests {
         assert_eq!(r["truncated"], true);
         std::thread::sleep(Duration::from_millis(450));
         assert!(!d.path().join("survived").exists());
+    }
+
+    #[test]
+    fn sandbox_status_names_linux_isolation_capabilities() {
+        let status = sandbox_status();
+        #[cfg(target_os = "linux")]
+        {
+            assert!(status.contains("Landlock"), "{status}");
+            assert!(
+                status.starts_with("Linux bubblewrap") || status.starts_with("degraded:"),
+                "{status}"
+            );
+        }
+        #[cfg(target_os = "macos")]
+        assert!(status.starts_with("macOS Seatbelt"), "{status}");
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        assert!(status.starts_with("degraded:"), "{status}");
+    }
+
+    #[test]
+    fn linux_status_distinguishes_bwrap_and_landlock() {
+        assert_eq!(
+            linux_sandbox_status(true, true),
+            "Linux bubblewrap (namespaces); Landlock available"
+        );
+        assert_eq!(
+            linux_sandbox_status(true, false),
+            "Linux bubblewrap (namespaces); Landlock unavailable"
+        );
+        assert_eq!(
+            linux_sandbox_status(false, true),
+            "degraded: bubblewrap unavailable; Landlock available; explicit approval required"
+        );
+        assert_eq!(
+            linux_sandbox_status(false, false),
+            "degraded: bubblewrap unavailable; Landlock unavailable; explicit approval required"
+        );
     }
 }

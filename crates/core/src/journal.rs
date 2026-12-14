@@ -15,8 +15,18 @@ pub fn validate_event(event: &Value) -> Result<()> {
     let fields = event.as_object().context("expected event object")?;
     let kind = event["kind"].as_str().context("expected kind")?;
     let required: &[&str] = match kind {
-        "run_started" | "run_finished" | "model_requested" | "model_completed"
-        | "checkpoint_saved" | "fork" | "error" => &[],
+        "run_started"
+        | "run_finished"
+        | "model_requested"
+        | "model_completed"
+        | "checkpoint_saved"
+        | "fork"
+        | "error"
+        | "plan_approved"
+        | "plan_deviation"
+        | "subagent_budget_allocated"
+        | "subagent_budget_settled"
+        | "subagent_budget_released" => &[],
         "tool_intent" => &["call_id", "name", "args", "args_hash"],
         "tool_outcome" => &["call_id", "output"],
         "approval_pending" | "approval_resolved" => &["approval_id", "call_id", "args_hash"],

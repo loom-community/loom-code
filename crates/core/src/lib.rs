@@ -1,10 +1,14 @@
 pub mod budget;
 pub mod canonical;
+pub mod checkpoint;
+pub mod fork;
 pub mod journal;
 pub mod loop_state;
+pub mod plan;
 pub mod policy;
 pub mod provider;
 pub mod session;
+pub mod subagent;
 pub mod tools;
 pub mod write_definitions;
 pub mod write_tools;

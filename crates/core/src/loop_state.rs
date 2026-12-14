@@ -8,7 +8,7 @@ use crate::{
     session::Session,
     tools, write_tools,
 };
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
@@ -41,6 +41,7 @@ pub struct AgentLoop {
     grants: Vec<(String, String)>,
     approval: ApprovalChoice,
     approval_requests: Option<UnboundedSender<(String, oneshot::Sender<ApprovalChoice>)>>,
+    active_plan: Option<crate::plan::Plan>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,7 +164,20 @@ impl AgentLoop {
             grants: Vec::new(),
             approval: ApprovalChoice::Deny,
             approval_requests: None,
+            active_plan: None,
         }
+    }
+    pub fn set_plan(&mut self, plan: crate::plan::Plan) {
+        self.active_plan = Some(plan);
+        self.set_mode(RuntimeMode::Plan);
+    }
+    pub fn approve_plan(&mut self) -> Result<()> {
+        let plan = self.active_plan.as_mut().context("no active plan")?;
+        plan.approve().map_err(|e| anyhow::anyhow!(e))?;
+        let id = plan.plan_id.clone();
+        self.record("plan_approved", json!({"plan_id": id}))?;
+        self.set_mode(RuntimeMode::Default);
+        Ok(())
     }
     pub fn set_mode(&mut self, mode: RuntimeMode) {
         self.grants.clear();
@@ -443,6 +457,24 @@ impl AgentLoop {
                     self.collect(&mut jobs, messages).await?;
                 }
                 let hash = canonical_hash(&c.args);
+                if let Some(plan) = &self.active_plan
+                    && plan.is_default()
+                    && let Some(path) = c.args["path"].as_str()
+                    && plan.requires_reapproval(path)
+                {
+                    self.record(
+                        "plan_deviation",
+                        json!({
+                            "plan_id": plan.plan_id,
+                            "path": path,
+                            "decision": "deny"
+                        }),
+                    )?;
+                    return Ok(State::Stop(
+                        "policy_denied",
+                        "plan deviation requires approval".into(),
+                    ));
+                }
                 let identity = (c.name.clone(), hash.clone());
                 let preview = match write_tools::preview(&self.root, &c.name, &c.args) {
                     Ok(p) => p,
