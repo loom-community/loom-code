@@ -17,6 +17,7 @@ use loom_core::{
     loop_state::{AgentLoop, ApprovalChoice, RuntimeMode},
     provider::{Profile, Provider},
     session::Session,
+    skills::SkillStore,
     subagent::{Role, SubagentSpec},
 };
 use serde::Deserialize;
@@ -25,6 +26,8 @@ use tokio::{
     runtime::Runtime,
     sync::{mpsc::unbounded_channel, oneshot},
 };
+
+mod studio;
 
 /// Explore and edit a trusted workspace with approval-gated mutations.
 #[derive(Parser)]
@@ -60,6 +63,24 @@ struct Args {
     /// Parent session id used for role journal association.
     #[arg(long, requires = "role")]
     parent_session: Option<String>,
+    /// Serve the local read-only Studio view.
+    #[arg(long, conflicts_with_all = ["prompt", "resume", "fork", "audit"])]
+    studio: bool,
+    /// Bearer token required by Studio requests.
+    #[arg(long, requires = "studio")]
+    studio_token: Option<String>,
+    /// Localhost port for Studio, or 0 for an ephemeral port.
+    #[arg(long, default_value_t = 0, requires = "studio")]
+    studio_port: u16,
+    /// Load MCP server definitions from a JSON file.
+    #[arg(long, value_name = "FILE")]
+    mcp_config: Option<PathBuf>,
+    /// List project and user SKILL.md files.
+    #[arg(long = "list-skills", conflicts_with = "skill")]
+    list_skills: bool,
+    /// Explicitly load one skill and print ordinary tool calls.
+    #[arg(long, conflicts_with = "list_skills", value_name = "NAME")]
+    skill: Option<String>,
 }
 
 fn choice_from_line(line: Option<&str>) -> ApprovalChoice {
@@ -153,6 +174,8 @@ struct Config {
     input_usd_per_million: f64,
     #[serde(default)]
     output_usd_per_million: f64,
+    #[serde(default)]
+    mcp: loom_core::mcp::McpSettings,
 }
 
 fn default_limits() -> Limits {
@@ -220,8 +243,41 @@ fn run(args: Args) -> Result<u8> {
         println!("{summary}");
         return Ok(0);
     }
+    if args.studio {
+        let token = args
+            .studio_token
+            .or_else(|| env::var("LOOM_STUDIO_TOKEN").ok())
+            .context("--studio-token or LOOM_STUDIO_TOKEN is required")?;
+        let root = studio_data_root(&env::current_dir()?)?;
+        let listener = std::net::TcpListener::bind(("127.0.0.1", args.studio_port))?;
+        let address = listener.local_addr()?;
+        println!("Studio listening at http://{address}/ (Bearer token required)");
+        studio::serve(
+            listener,
+            studio::StudioState {
+                data_root: root,
+                token,
+            },
+        )?;
+        return Ok(0);
+    }
+    if args.list_skills || args.skill.is_some() {
+        let root = env::current_dir()?;
+        let home = env::var_os("HOME").map(PathBuf::from);
+        let store = SkillStore::load(&root, home.as_deref())?;
+        if let Some(name) = args.skill {
+            println!("{}", serde_json::to_string(&store.invoke(&name)?)?);
+        } else {
+            println!("{}", serde_json::to_string(store.list())?);
+        }
+        return Ok(0);
+    }
     let fork = args.fork.as_deref().map(parse_fork).transpose()?;
-    let config = Config::load(args.profile)?;
+    let mut config = Config::load(args.profile)?;
+    if let Some(path) = args.mcp_config {
+        let bytes = fs::read(path).context("cannot read MCP config")?;
+        config.mcp = serde_json::from_slice(&bytes).context("invalid MCP config JSON")?;
+    }
     let approval = if args.approval == "prompt" {
         None
     } else {
@@ -238,6 +294,21 @@ fn run(args: Args) -> Result<u8> {
         args.child_id,
         args.parent_session,
     ))
+}
+
+fn studio_data_root(cwd: &Path) -> Result<PathBuf> {
+    use sha2::{Digest, Sha256};
+    let cwd = cwd.canonicalize()?;
+    let root = cwd
+        .ancestors()
+        .find(|p| p.join(".git").exists())
+        .unwrap_or(&cwd);
+    let project = format!("{:x}", Sha256::digest(root.as_os_str().as_encoded_bytes()));
+    Ok(env::home_dir()
+        .context("home directory unavailable")?
+        .join(".loom/code/projects")
+        .join(project)
+        .join("sessions"))
 }
 
 /// Open a forked child session for `--fork`.

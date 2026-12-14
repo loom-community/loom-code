@@ -179,6 +179,12 @@ fn isolated_worktree(root: &Path) -> bool {
 }
 
 impl AgentLoop {
+    /// Resolve an MCP tool's declared effect through the same approval boundary
+    /// used by built-in mutations. Unknown effects remain approval-gated.
+    pub fn authorize_mcp(&self, effect: crate::mcp::Effect, approved: bool) -> Decision {
+        crate::mcp::policy_decision(effect, approved)
+    }
+
     pub fn new(
         root: PathBuf,
         provider: Provider,

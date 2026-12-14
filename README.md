@@ -1,4 +1,4 @@
-# loom-code · M3 preview
+# loom-code · M4 preview
 
 A Rust coding assistant with approval-gated write tools. `loom-core` owns the model/tool loop, policy, budget and session journal. `loom-tui` renders core events using ratatui and crossterm. `loom-code` connects both or prints a single JSON result in headless mode. The workspace uses Rust 2024 and is licensed under [Apache-2.0](LICENSE).
 
@@ -45,7 +45,7 @@ Headless output includes `session_id`, `stop_reason`, `answer` and `detail`. Exi
 ## Read tools
 
 * `read_file` accepts a relative `path` and optional inclusive `start_line`/`end_line` (one-based). `glob` and `grep` take `pattern`. `git_status`, `git_diff` (optional `staged`) and `git_log` (optional `limit`) use libgit2. Results carry `ok`, `output`, `error` and `truncated`. Sensitive names including `.env` files are blocked. Filename filters and journal redaction cannot identify every secret in ordinary source files.
-* Arguments are validated before policy. A tool intent with a canonical argument digest precedes dispatch. Independent reads run concurrently. M3 provides `explore`, `implementer`, and `reviewer` child roles: explore/reviewer are read-only, implementer requires an independent linked worktree and escalates writes to the parent. MCP support remains out of scope.
+* Arguments are validated before policy. A tool intent with a canonical argument digest precedes dispatch. Independent reads run concurrently. M3 provides `explore`, `implementer`, and `reviewer` child roles: explore/reviewer are read-only, implementer requires an independent linked worktree and escalates writes to the parent. M4 adds project/user `SKILL.md` discovery with explicit invocation, MCP stdio/HTTP discovery and effect-ranked approval, and a localhost token-authenticated read-only Studio view.
 * Each prompt starts a new budget. A model turn and each tool dispatch reserve a step. Usage is settled after each response. For USD accounting set top-level `input_usd_per_million` and `output_usd_per_million` to your provider's prices and `limits.cost` to the USD cap. Without pricing, reported cost defaults to zero. An explicit limits object leaves unspecified dimensions unbounded. The UI warns at 80%. A request in flight can exceed token or cost limits. Wall time and the 30-second tool timeout are best effort. Blocking reads already in progress can finish in the background.
 * Sessions live under `~/.loom/code/projects/<path-hash>/sessions/<id>/` with `meta.json` and `journal.jsonl`. Hierarchical `AGENTS.md` instructions take precedence over a sibling `CLAUDE.md`. `--continue` verifies the journal and restores completed exchanges. `--fork SESSION[@SEQ]` creates an isolated child journal at an inclusive verified sequence and does not inherit standing approvals. `--audit` verifies without calling a provider. Checkpoints retain summaries, pending approval bindings, changed files and remaining budget for replay. Chain fields live in event `data` to respect the closed upstream schema. The chain checks internal consistency. Without an external trusted digest it cannot attest authenticity or detect every truncation. Protect journals as private project data.
 
@@ -71,11 +71,13 @@ macOS M3 remeasurement (2026-12-14, Apple M5 Mac17,3, 16 GiB RAM, macOS 27.2 arm
 
 | Metric | Result | Method |
 | --- | --- | --- |
-| Fresh-process `--version` | **6 ms median** | `time target/release/loom-code --version` over five launches. Samples were 1.337, 0.009, 0.006, 0.006 and 0.006 seconds. OS caches were left intact. |
+ | Fresh-process `--version` | **6.4 ms median** | Python `time.perf_counter()` over five launches. Samples were 11.92, 6.41, 6.32, 6.44 and 6.12 ms. OS caches were left intact. |
 | Single-session RSS | **10,624 KiB (10.38 MiB)** | Release headless `-p` session through the local manual-model bridge, sampled with `ps -o pid=,rss=,comm= -p "$PID"` at the first provider request. This M3 rerun retained the same sampled session method. |
-| Stripped binary | **6.3M (6,620,320 bytes)** | `ls -lh target/release/loom-code` and `stat -f %z target/release/loom-code`. |
+ | Stripped binary | **6.4M (6,736,992 bytes)** | `stat -f %z target/release/loom-code` after the M4 release build. |
 
 The M3 equivalent-model E2E used `python3 target/m3bridge.py` with a loopback provider and no provider credential. It completed parent kickoff, explore research, implementer worktree editing, reviewer inspection, parent approval and merge. The retained `target/m3-live/summary.json` reports `all_passed: true`, verified parent/child journal replay, child budget allocation/settlement/release, rejected role writes and self-approval, linked-worktree validation, checkpoint binding validation, and tamper rejection. The child journal replay lists explore, implementer and reviewer child IDs with their parent session. This is an equivalent channel because no `SUB2API_KEY` or `LOOM_MAAS_KEY` was available, so real model E2E remains unverified.
+
+M4 validation (2026-12-14) reports **188 workspace tests passed**, strict Clippy with `-D warnings` passed, and conformance **7/7** passed. `python3 target/m4-e2e.py` retained `target/m4-live/summary.json` with `all_passed: true`. The equivalent channel loaded and invoked a real temporary `SKILL.md`, discovered and called a real local stdio MCP server, rejected its write-effect tool once at approval, and opened a real journal through Studio with authenticated session endpoints and a 401 unauthenticated check. The local harness reports `real_model: false` because no `SUB2API_KEY` or `LOOM_MAAS_KEY` was available. Production M4 Skills/MCP/Studio integration remains an unverified item until a provider-backed session is run.
 
 ## Verify
 
