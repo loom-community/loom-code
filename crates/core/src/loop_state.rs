@@ -3,9 +3,11 @@ use crate::{
     Event,
     budget::{Budget, Limits},
     canonical::canonical_hash,
+    checkpoint::{self, ApprovalBinding, CheckpointSummary, CheckpointThreshold},
     policy::{self, Decision},
     provider::Provider,
     session::Session,
+    subagent::SubagentSpec,
     tools, write_tools,
 };
 use anyhow::{Context, Result};
@@ -42,6 +44,40 @@ pub struct AgentLoop {
     approval: ApprovalChoice,
     approval_requests: Option<UnboundedSender<(String, oneshot::Sender<ApprovalChoice>)>>,
     active_plan: Option<crate::plan::Plan>,
+    role_spec: Option<SubagentSpec>,
+    checkpoint: CheckpointConfig,
+    pending_approvals: Vec<ApprovalBinding>,
+    modified_files: Vec<String>,
+    compression_pending: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct CheckpointConfig {
+    pub threshold: CheckpointThreshold,
+    pub last_checkpoint_seq: u64,
+}
+impl Default for CheckpointConfig {
+    fn default() -> Self {
+        Self {
+            threshold: CheckpointThreshold {
+                budget_percent: 80,
+                ..Default::default()
+            },
+            last_checkpoint_seq: 0,
+        }
+    }
+}
+impl CheckpointConfig {
+    pub fn due(&self, events_since: u64, modified: usize, pending: usize, budget: u8) -> bool {
+        checkpoint::should_checkpoint(
+            events_since,
+            self.last_checkpoint_seq,
+            &self.threshold,
+            modified,
+            pending,
+            budget,
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -165,11 +201,81 @@ impl AgentLoop {
             approval: ApprovalChoice::Deny,
             approval_requests: None,
             active_plan: None,
+            role_spec: None,
+            checkpoint: CheckpointConfig::default(),
+            pending_approvals: Vec::new(),
+            modified_files: Vec::new(),
+            compression_pending: false,
         }
+    }
+    pub fn set_checkpoint_threshold(&mut self, threshold: CheckpointThreshold) {
+        self.checkpoint.threshold = threshold;
+    }
+    pub fn checkpoint_config(&self) -> &CheckpointConfig {
+        &self.checkpoint
+    }
+    pub fn checkpoint_due(&self, budget_percent: u8) -> bool {
+        let events = self
+            .session
+            .journal
+            .next_seq()
+            .saturating_sub(self.checkpoint.last_checkpoint_seq);
+        self.checkpoint.due(
+            events,
+            self.modified_files.len(),
+            self.pending_approvals.len(),
+            budget_percent,
+        )
+    }
+    fn maybe_checkpoint(&mut self, budget_percent: u8) -> Result<()> {
+        let events = self
+            .session
+            .journal
+            .next_seq()
+            .saturating_sub(self.checkpoint.last_checkpoint_seq);
+        if !self.checkpoint.due(
+            events,
+            self.modified_files.len(),
+            self.pending_approvals.len(),
+            budget_percent,
+        ) {
+            return Ok(());
+        }
+        let summary = CheckpointSummary::new(
+            self.modified_files.clone(),
+            self.pending_approvals.clone(),
+            json!({"remaining_percent": 100u8.saturating_sub(budget_percent)}),
+        );
+        checkpoint::save(&mut self.session.journal, &summary)?;
+        self.checkpoint.last_checkpoint_seq = self.session.journal.next_seq();
+        self.compression_pending = true;
+        Ok(())
+    }
+    fn compress_messages(&mut self, messages: &mut Vec<Value>) {
+        if !self.compression_pending || messages.len() < 4 {
+            return;
+        }
+        let retained = messages.last().cloned();
+        messages.clear();
+        messages.push(json!({"role":"system","content":"Context checkpoint restored from journal. Preserve approval bindings and continue from the checkpoint summary."}));
+        messages.push(json!({"role":"system","content":format!("Checkpoint retains {} modified files and {} pending approvals.", self.modified_files.len(), self.pending_approvals.len())}));
+        if let Some(last) = retained {
+            messages.push(last);
+        }
+        self.compression_pending = false;
     }
     pub fn set_plan(&mut self, plan: crate::plan::Plan) {
         self.active_plan = Some(plan);
         self.set_mode(RuntimeMode::Plan);
+    }
+    /// Run this loop as a role-scoped child. Implementers must be in a real
+    /// linked worktree. Mutating calls still use the parent's approval channel.
+    pub fn set_role(&mut self, spec: SubagentSpec, parent_root: impl AsRef<Path>) -> Result<()> {
+        spec.validate_worktree(parent_root.as_ref(), &self.root)
+            .map_err(|e| anyhow::anyhow!(e))?;
+        self.role_spec = Some(spec.clone());
+        self.emit(Event::Status(format!("role: {:?}", spec.role)));
+        Ok(())
     }
     pub fn approve_plan(&mut self) -> Result<()> {
         let plan = self.active_plan.as_mut().context("no active plan")?;
@@ -178,6 +284,31 @@ impl AgentLoop {
         self.record("plan_approved", json!({"plan_id": id}))?;
         self.set_mode(RuntimeMode::Default);
         Ok(())
+    }
+    async fn request_plan_approval(&mut self, plan: &crate::plan::Plan) -> Result<ApprovalChoice> {
+        let summary = serde_json::to_string(plan).unwrap_or_else(|_| "invalid plan".into());
+        let id = uuid::Uuid::new_v4().to_string();
+        self.emit(Event::ApprovalRequested {
+            id: id.clone(),
+            name: "plan".into(),
+            args_hash: canonical_hash(&json!(plan)),
+            summary: summary.clone(),
+        });
+        let choice = if let Some(sender) = &self.approval_requests {
+            let (tx, rx) = oneshot::channel();
+            if sender
+                .send((format!("Approve plan {id}\n{summary}"), tx))
+                .is_ok()
+            {
+                rx.await.unwrap_or(ApprovalChoice::Deny)
+            } else {
+                ApprovalChoice::Deny
+            }
+        } else {
+            self.approval
+        };
+        self.record("approval_resolved", json!({"approval_id":id,"call_id":id,"args_hash":canonical_hash(&json!(plan)),"decision":if choice == ApprovalChoice::Deny {"rejected"} else {"approved"},"data":{"kind":"plan","choice":format!("{choice:?}")}}))?;
+        Ok(choice)
     }
     pub fn set_mode(&mut self, mode: RuntimeMode) {
         self.grants.clear();
@@ -189,6 +320,9 @@ impl AgentLoop {
             RuntimeMode::Autonomous => "autonomous",
         };
         self.emit(Event::Status(format!("mode: {label}")));
+    }
+    pub fn session_id(&self) -> &str {
+        &self.session.id
     }
     pub fn set_approval(&mut self, approval: ApprovalChoice) {
         self.approval = approval;
@@ -245,6 +379,7 @@ impl AgentLoop {
             )?;
         }
         self.usage(b, context);
+        self.maybe_checkpoint(b.percent())?;
         Ok(None)
     }
     pub async fn run(&mut self, prompt: String) -> Result<Outcome> {
@@ -321,6 +456,8 @@ impl AgentLoop {
                                 )?;
                             }
                             self.usage(&b, context);
+                            self.compress_messages(&mut messages);
+                            self.maybe_checkpoint(b.percent())?;
                             if let Err(resource) = settled {
                                 self.exhausted(&b, resource, None)?
                             } else if let Some(calls) = reply.message["tool_calls"]
@@ -330,6 +467,34 @@ impl AgentLoop {
                                 let calls = calls.clone();
                                 messages.push(reply.message);
                                 State::Tools(calls)
+                            } else if self.mode == RuntimeMode::Plan {
+                                let content = reply.message["content"].as_str().unwrap_or_default();
+                                match crate::plan::Plan::from_text(content) {
+                                    Ok(plan) => {
+                                        let plan_id = plan.plan_id.clone();
+                                        self.set_plan(plan.clone());
+                                        self.record(
+                                            "plan_proposed",
+                                            json!({"plan_id": plan_id, "data": {"plan": plan}}),
+                                        )?;
+                                        if self.request_plan_approval(&plan).await?
+                                            == ApprovalChoice::Deny
+                                        {
+                                            State::Stop(
+                                                "policy_denied",
+                                                "plan approval denied".into(),
+                                            )
+                                        } else {
+                                            self.approve_plan()?;
+                                            messages.push(reply.message);
+                                            messages.push(json!({"role":"user","content":format!("Plan {plan_id} approved. Execute it now using only its listed files.")}));
+                                            State::Model
+                                        }
+                                    }
+                                    Err(_) => {
+                                        State::Stop("completed", self.provider.redact(content))
+                                    }
+                                }
                             } else {
                                 State::Stop(
                                     "completed",
@@ -443,6 +608,23 @@ impl AgentLoop {
         let mut jobs = JoinSet::new();
         let mut stop = None;
         for c in validated {
+            if let Some(spec) = &self.role_spec
+                && let Err(error) = spec.approval_route(&c.name, &c.args)
+            {
+                self.record(
+                    "tool_intent",
+                    json!({
+                        "name": c.name,
+                        "call_id": c.id,
+                        "args": c.args,
+                        "args_hash": canonical_hash(&c.args),
+                        "decision": "deny",
+                        "reason": error.to_string(),
+                        "data": {"child_id": spec.child_id(), "parent_id": spec.parent_id()}
+                    }),
+                )?;
+                return Ok(State::Stop("policy_denied", error.to_string()));
+            }
             if jobs.len() >= 4 {
                 self.collect(&mut jobs, messages).await?;
             }
@@ -470,10 +652,6 @@ impl AgentLoop {
                             "decision": "deny"
                         }),
                     )?;
-                    return Ok(State::Stop(
-                        "policy_denied",
-                        "plan deviation requires approval".into(),
-                    ));
                 }
                 let identity = (c.name.clone(), hash.clone());
                 let preview = match write_tools::preview(&self.root, &c.name, &c.args) {
@@ -487,6 +665,11 @@ impl AgentLoop {
                     self.provider.redact(&format!("diff:\n{preview}")),
                 ));
                 let approval_id = uuid::Uuid::new_v4().to_string();
+                self.pending_approvals.push(ApprovalBinding {
+                    approval_id: approval_id.clone(),
+                    name: c.name.clone(),
+                    args_hash: hash.clone(),
+                });
                 self.record("approval_pending",json!({"approval_id":approval_id,"call_id":c.id,"args_hash":hash,"data":{"name":c.name,"sandbox":write_tools::sandbox_status(),"class":if c.name=="run_command"{write_tools::command_class(&c.args)}else{"write"}}}))?;
                 let approved = if self.grants.contains(&identity) {
                     self.record("approval_resolved",json!({"approval_id":approval_id,"call_id":c.id,"args_hash":hash,"decision":"approved","data":{"choice":"standing reuse"}}))?;
@@ -564,6 +747,7 @@ impl AgentLoop {
                     &c.name,
                     &c.args,
                 );
+                self.pending_approvals.retain(|a| a.args_hash != hash);
                 let (output, snapshots) = match result {
                     Ok((output, snapshots)) => (output, snapshots),
                     Err(error) => (
@@ -576,6 +760,7 @@ impl AgentLoop {
                     "tool_outcome",
                     json!({"call_id":c.id,"output":output,"data":{"snapshots":records}}),
                 )?;
+                self.maybe_checkpoint(b.percent())?;
                 messages.push(json!({"role":"tool","tool_call_id":c.id,"content":self.provider.redact(&output.to_string())}));
                 continue;
             }
@@ -629,6 +814,7 @@ impl AgentLoop {
         if let Some(result) = jobs.join_next().await {
             let (id, output) = result?;
             self.record("tool_outcome", json!({"call_id":id,"output":output}))?;
+            self.maybe_checkpoint(0)?;
             messages.push(json!({"role":"tool","tool_call_id":id,"content":self.provider.redact(&output.to_string())}));
         }
         Ok(())

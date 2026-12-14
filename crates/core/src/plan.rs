@@ -1,6 +1,7 @@
 //! Structured execution plans and their path approval boundary.
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::path::{Component, Path};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -46,6 +47,56 @@ pub enum PathDecision {
 }
 
 impl Plan {
+    pub fn from_value(value: &Value) -> Result<Self, &'static str> {
+        let candidate = value.get("plan").unwrap_or(value);
+        let steps = candidate
+            .get("steps")
+            .and_then(Value::as_array)
+            .ok_or("missing plan steps")?;
+        if steps.is_empty() {
+            return Err("empty plan");
+        }
+        let mut parsed = Vec::with_capacity(steps.len());
+        for step in steps {
+            let description = step
+                .get("description")
+                .and_then(Value::as_str)
+                .ok_or("missing plan description")?;
+            let risk = step
+                .get("risk")
+                .and_then(Value::as_str)
+                .ok_or("missing plan risk")?;
+            let files = step
+                .get("files")
+                .and_then(Value::as_array)
+                .ok_or("missing plan files")?
+                .iter()
+                .map(|v| v.as_str().map(str::to_owned).ok_or("invalid plan file"))
+                .collect::<Result<Vec<_>, _>>()?;
+            parsed.push(PlanStep::new(description, files, risk));
+        }
+        Ok(Self::new(
+            candidate
+                .get("plan_id")
+                .and_then(Value::as_str)
+                .unwrap_or("plan-generated"),
+            parsed,
+        ))
+    }
+
+    pub fn from_text(text: &str) -> Result<Self, &'static str> {
+        let trimmed = text.trim();
+        if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
+            return Self::from_value(&value);
+        }
+        let fenced = trimmed
+            .strip_prefix("```json")
+            .or_else(|| trimmed.strip_prefix("```"))
+            .and_then(|body| body.strip_suffix("```"))
+            .ok_or("plan is not JSON")?;
+        let value = serde_json::from_str::<Value>(fenced.trim()).map_err(|_| "plan is not JSON")?;
+        Self::from_value(&value)
+    }
     pub fn new(plan_id: impl Into<String>, steps: Vec<PlanStep>) -> Self {
         Self {
             plan_id: plan_id.into(),

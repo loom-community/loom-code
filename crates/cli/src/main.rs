@@ -17,6 +17,7 @@ use loom_core::{
     loop_state::{AgentLoop, ApprovalChoice, RuntimeMode},
     provider::{Profile, Provider},
     session::Session,
+    subagent::{Role, SubagentSpec},
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -50,11 +51,29 @@ struct Args {
     /// Headless approval choice: deny (default), once, standing, or prompt to answer on stdin.
     #[arg(long, default_value = "deny", value_parser = ["deny", "once", "standing", "prompt"])]
     approval: String,
+    /// Role-scoped child entry point: explore, implementer, or reviewer.
+    #[arg(long, value_parser = ["explore", "implementer", "reviewer"])]
+    role: Option<String>,
+    /// Child id used for role journal association.
+    #[arg(long, requires = "role")]
+    child_id: Option<String>,
+    /// Parent session id used for role journal association.
+    #[arg(long, requires = "role")]
+    parent_session: Option<String>,
 }
 
 fn choice_from_line(line: Option<&str>) -> ApprovalChoice {
     line.and_then(|line| ApprovalChoice::parse(line.trim()).ok())
         .unwrap_or(ApprovalChoice::Deny)
+}
+
+fn parse_role(value: &str) -> Result<Role> {
+    match value {
+        "explore" => Ok(Role::Explore),
+        "implementer" => Ok(Role::Implementer),
+        "reviewer" => Ok(Role::Reviewer),
+        _ => anyhow::bail!("invalid role: {value}"),
+    }
 }
 
 /// Parsed `--fork` target: a parent session id and an optional inclusive journal seq.
@@ -215,6 +234,9 @@ fn run(args: Args) -> Result<u8> {
         fork,
         RuntimeMode::parse(&args.permission_mode)?,
         approval,
+        args.role.map(|r| parse_role(&r)).transpose()?,
+        args.child_id,
+        args.parent_session,
     ))
 }
 
@@ -231,6 +253,7 @@ fn open_fork_session(_root: &Path, _spec: ForkSpec) -> Result<Session> {
         .into_session(instructions))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn start(
     config: Config,
     prompt: Option<String>,
@@ -238,6 +261,9 @@ async fn start(
     fork: Option<ForkSpec>,
     mode: RuntimeMode,
     approval: Option<ApprovalChoice>,
+    role: Option<Role>,
+    child_id: Option<String>,
+    parent_session: Option<String>,
 ) -> Result<u8> {
     let rates = config.rates();
     let model = config.provider.model.clone();
@@ -252,8 +278,20 @@ async fn start(
     session.journal.add_secret(&key);
     drop(key);
     let (events, event_rx) = unbounded_channel();
-    let mut agent = AgentLoop::new(root, provider, session, config.limits, rates, events);
+    let mut agent = AgentLoop::new(
+        root.clone(),
+        provider,
+        session,
+        config.limits,
+        rates,
+        events,
+    );
     agent.set_mode(mode);
+    if let Some(role) = role {
+        let child_id = child_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let parent_id = parent_session.unwrap_or_else(|| agent.session_id().to_owned());
+        agent.set_role(SubagentSpec::new(child_id, parent_id, role), root.clone())?;
+    }
     if let Some(prompt) = prompt {
         match approval {
             Some(choice) => agent.set_approval(choice),
@@ -338,6 +376,29 @@ mod tests {
         assert_eq!(resolve_approval(&mut input), ApprovalChoice::Deny);
         assert_eq!(resolve_approval(&mut input), ApprovalChoice::Once);
         assert_eq!(resolve_approval(&mut input), ApprovalChoice::Deny);
+    }
+
+    #[test]
+    fn role_flags_parse_and_require_child_association() {
+        let args = Args::try_parse_from([
+            "loom-code",
+            "--role",
+            "explore",
+            "--child-id",
+            "child-1",
+            "--parent-session",
+            "parent-1",
+            "-p",
+            "inspect",
+        ])
+        .unwrap();
+        assert_eq!(
+            parse_role(args.role.as_deref().unwrap()).unwrap(),
+            Role::Explore
+        );
+        assert_eq!(args.child_id.as_deref(), Some("child-1"));
+        assert!(Args::try_parse_from(["loom-code", "--child-id", "child-1"]).is_err());
+        assert!(parse_role("other").is_err());
     }
 
     #[test]

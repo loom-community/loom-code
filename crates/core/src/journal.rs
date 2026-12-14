@@ -23,6 +23,7 @@ pub fn validate_event(event: &Value) -> Result<()> {
         | "fork"
         | "error"
         | "plan_approved"
+        | "plan_proposed"
         | "plan_deviation"
         | "subagent_budget_allocated"
         | "subagent_budget_settled"
