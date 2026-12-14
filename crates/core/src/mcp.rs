@@ -120,17 +120,42 @@ impl std::fmt::Display for McpError {
 impl std::error::Error for McpError {}
 
 pub fn scrub_env(env: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    // Allowlist-first: only known-safe variables pass unconditionally.
+    // Anything else must also clear a broad secret-name denylist, so a
+    // credential-shaped name (CREDENTIAL/COOKIE/AUTH/...) cannot leak
+    // into an MCP server process just because it was not enumerated.
+    const SAFE: &[&str] = &[
+        "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TERM", "TMPDIR", "LANG", "TZ", "PWD",
+        "HOSTNAME",
+    ];
+    const SECRET_MARKERS: &[&str] = &[
+        "API_KEY",
+        "SECRET",
+        "TOKEN",
+        "PASSWORD",
+        "PASSWD",
+        "PRIVATE",
+        "CREDENTIAL",
+        "COOKIE",
+        "AUTH",
+        "SESSION",
+        "BEARER",
+        "DSN",
+        "DATABASE_URL",
+        "CERT",
+        "SIGNING",
+        "ENCRYPTION",
+        "ACCESS_KEY",
+    ];
     env.iter()
         .filter(|(k, _)| {
             let upper = k.to_ascii_uppercase();
-            !(upper.contains("API_KEY")
+            if SAFE.contains(&upper.as_str()) || upper.starts_with("LC_") {
+                return true;
+            }
+            !(upper == "KEY"
                 || upper.ends_with("_KEY")
-                || upper.contains("SECRET")
-                || upper.contains("TOKEN")
-                || upper.contains("PASSWORD")
-                || upper.contains("PRIVATE_KEY")
-                || upper == "KEY"
-                || upper.ends_with("_KEY"))
+                || SECRET_MARKERS.iter().any(|m| upper.contains(m)))
         })
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect()

@@ -58,10 +58,28 @@ fn mcp_stdio_environment_scrubs_credentials_and_disconnect_fails_closed() {
     env.insert("API_TOKEN".into(), "must-not-pass".into());
     env.insert("PRIVATE_KEY".into(), "must-not-pass".into());
     env.insert("SAFE_VALUE".into(), "ok".into());
+    for name in [
+        "MY_CREDENTIAL",
+        "SESSION_COOKIE",
+        "AUTH_HEADER",
+        "DB_DSN",
+        "SIGNING_KEY",
+    ] {
+        env.insert(name.into(), "must-not-pass".into());
+    }
     let scrubbed = mcp::scrub_env(&env);
     assert!(!scrubbed.contains_key("API_TOKEN"));
     assert!(!scrubbed.contains_key("PRIVATE_KEY"));
     assert_eq!(scrubbed.get("SAFE_VALUE"), Some(&"ok".to_owned()));
+    for name in [
+        "MY_CREDENTIAL",
+        "SESSION_COOKIE",
+        "AUTH_HEADER",
+        "DB_DSN",
+        "SIGNING_KEY",
+    ] {
+        assert!(!scrubbed.contains_key(name), "{name} leaked");
+    }
     let client = McpClient::disconnected();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let result = runtime.block_on(client.list_tools());

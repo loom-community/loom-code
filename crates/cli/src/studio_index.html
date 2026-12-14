@@ -161,33 +161,41 @@ function renderDetail(data) {
     timelineEl.append(item);
   }
 }
-function renderRelationshipTree(data) {
+async function renderRelationshipTree(data) {
   relationshipEl.replaceChildren();
   const root = el('ul');
-  const current = el('li');
-  const currentButton = el('button', data.id);
-  currentButton.type = 'button';
-  currentButton.addEventListener('click', () => selectSession(data.id));
-  current.append(currentButton);
-  const children = Array.isArray(data.children) ? data.children : [];
-  if (data.parent_id) {
-    const parent = el('span', ' ← parent: ' + data.parent_id + ' ');
-    current.prepend(parent);
+  root.append(await renderTreeNode(data, 0));
+  relationshipEl.append(root);
+}
+async function renderTreeNode(data, depth) {
+  const item = el('li');
+  if (depth === 0 && data.parent_id) {
+    item.append(el('span', ' \u2190 parent: ' + data.parent_id + ' '));
   }
-  if (children.length) {
+  const button = el('button', data.id);
+  button.type = 'button';
+  button.addEventListener('click', () => selectSession(data.id));
+  item.append(button);
+  const children = Array.isArray(data.children) ? data.children : [];
+  if (children.length && depth < 8) {
     const childList = el('ul');
     for (const child of children) {
-      const childItem = el('li');
-      const childButton = el('button', child);
-      childButton.type = 'button';
-      childButton.addEventListener('click', () => selectSession(child));
-      childItem.append(childButton);
-      childList.append(childItem);
+      const childId = typeof child === 'string' ? child : child.id;
+      try {
+        const childData = await api('/api/sessions/' + encodeURIComponent(childId));
+        childList.append(await renderTreeNode(childData, depth + 1));
+      } catch (err) {
+        const leaf = el('li');
+        const leafButton = el('button', childId);
+        leafButton.type = 'button';
+        leafButton.addEventListener('click', () => selectSession(childId));
+        leaf.append(leafButton);
+        childList.append(leaf);
+      }
     }
-    current.append(childList);
+    item.append(childList);
   }
-  root.append(current);
-  relationshipEl.append(root);
+  return item;
 }
 async function selectSession(id, button) {
   for (const other of listEl.querySelectorAll('button')) other.classList.remove('active');

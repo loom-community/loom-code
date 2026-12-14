@@ -67,7 +67,7 @@ Linux M2 measurement (2026-12-14, Linux 5.15.0-171-generic x86_64, Rust 1.100.1,
 | Agent RSS | **7,628 kB (~7.45 MiB)** | `/proc/<pid>/status` `VmRSS`, sampled when a temporary loopback provider accepted the first request and held the connection. Single point-in-time observation. |
 | Stripped binary | **8,558,296 bytes (8.2 MiB)** | `stat` and `ls -lh target/release/loom-code`. |
 
-macOS M3 remeasurement (2026-12-14, Apple M5 Mac17,3, 16 GiB RAM, macOS 27.2 arm64, Rust 1.99.1, `cargo build --release --locked`, thin LTO, one codegen unit, `strip = true`):
+macOS M4 remeasurement (2026-12-14, Apple M5 Mac17,3, 16 GiB RAM, macOS 27.2 arm64, Rust 1.99.1, `cargo build --release --locked`, thin LTO, one codegen unit, `strip = true`):
 
 | Metric | Result | Method |
 | --- | --- | --- |
@@ -77,7 +77,7 @@ macOS M3 remeasurement (2026-12-14, Apple M5 Mac17,3, 16 GiB RAM, macOS 27.2 arm
 
 The M3 equivalent-model E2E used `python3 target/m3bridge.py` with a loopback provider and no provider credential. It completed parent kickoff, explore research, implementer worktree editing, reviewer inspection, parent approval and merge. The retained `target/m3-live/summary.json` reports `all_passed: true`, verified parent/child journal replay, child budget allocation/settlement/release, rejected role writes and self-approval, linked-worktree validation, checkpoint binding validation, and tamper rejection. The child journal replay lists explore, implementer and reviewer child IDs with their parent session. This is an equivalent channel because no `SUB2API_KEY` or `LOOM_MAAS_KEY` was available, so real model E2E remains unverified.
 
-M4 validation (2026-12-14 rework) reports **198 workspace tests passed**, strict Clippy with `-D warnings` passed, and conformance **7/7** passed. `python3 target/m4-e2e.py` retained `target/m4-live/summary.json` with `all_passed: true`. The user-entry harness loaded and invoked a real temporary `SKILL.md` through `--skill`, discovered and called a real local stdio MCP server from configuration, rejected its write-effect tool once at approval, and opened the real Studio home page with authenticated session APIs and a 401 unauthenticated check. The local harness reports `real_model: false` because no `SUB2API_KEY` or `LOOM_MAAS_KEY` was available; provider-backed external-model E2E remains unverified. The latest loopback run exercised the CLI `--skill` entry with a temporary profile and recorded the resulting completed session outcome.
+M4 validation (2026-12-14 rework) reports **197 workspace tests passed**, strict Clippy with `-D warnings` passed, and conformance **7/7** passed. `python3 target/m4-e2e.py` retained `target/m4-live/summary.json` with `all_passed: true`. The user-entry harness loaded and invoked a real temporary `SKILL.md` through `--skill`, discovered and called a real local stdio MCP server from configuration, rejected its write-effect tool once at approval, and opened the real Studio home page with authenticated session APIs and a 401 unauthenticated check. The local harness reports `real_model: false` because no `SUB2API_KEY` or `LOOM_MAAS_KEY` was available; provider-backed external-model E2E remains unverified. The latest loopback run exercised the CLI `--skill` entry with a temporary profile and recorded the resulting completed session outcome.
 
 ## Verify
 
