@@ -42,6 +42,16 @@ Headless output includes `session_id`, `stop_reason`, `answer` and `detail`. Exi
 * Each prompt starts a new budget. A model turn and each tool dispatch reserve a step. Usage is settled after each response. For USD accounting set top-level `input_usd_per_million` and `output_usd_per_million` to your provider's prices and `limits.cost` to the USD cap. Without pricing, reported cost defaults to zero. An explicit limits object leaves unspecified dimensions unbounded. The UI warns at 80%. A request in flight can exceed token or cost limits. Wall time and the 30-second tool timeout are best effort. Blocking reads already in progress can finish in the background.
 * Sessions live under `~/.loom/code/projects/<path-hash>/sessions/<id>/` with `meta.json` and `journal.jsonl`. Hierarchical `AGENTS.md` instructions take precedence over a sibling `CLAUDE.md`. `--continue` verifies the journal and restores completed exchanges. `--audit` verifies without calling a provider. Chain fields live in event `data` to respect the closed upstream schema. The chain checks internal consistency. Without an external trusted digest it cannot attest authenticity or detect every truncation. Protect journals as private project data.
 
+## Performance
+
+Measured on 2026-12-14 at `a0418da` on an Apple M5 (Mac17,3, 16 GiB RAM, macOS 27.2 arm64). Built with Rust 1.99.1 using `cargo build --release --locked` (thin LTO, one codegen unit, `strip = true`).
+
+| Metric | Result | Method |
+| --- | --- | --- |
+| Fresh-process startup | **14 ms median** | Bash `time target/release/loom-code --version` measured elapsed time for five consecutive launches. The samples in order were 893, 12, 12, 14 and 23 ms. OS caches were left intact. |
+| Single-session RSS | **10,528 KiB (10.28 MiB)** | Launched `target/release/loom-code --profile "$PROFILE" -p ping` with a local mock provider. Sampled `ps -o pid=,rss=,comm= -p "$PID"` for the CLI after the server received the first request and before it replied. This is a point-in-time reading. |
+| Stripped release binary | **6.0M (6,317,344 bytes)** | `ls -lh target/release/loom-code` and `stat -f %z target/release/loom-code` |
+
 ## Verify
 
 ```sh
