@@ -77,7 +77,17 @@ macOS M4 remeasurement (2026-12-14, Apple M5 Mac17,3, 16 GiB RAM, macOS 27.2 arm
 
 The M3 equivalent-model E2E used `python3 target/m3bridge.py` with a loopback provider and no provider credential. It completed parent kickoff, explore research, implementer worktree editing, reviewer inspection, parent approval and merge. The retained `target/m3-live/summary.json` reports `all_passed: true`, verified parent/child journal replay, child budget allocation/settlement/release, rejected role writes and self-approval, linked-worktree validation, checkpoint binding validation, and tamper rejection. The child journal replay lists explore, implementer and reviewer child IDs with their parent session. This is an equivalent channel because no `SUB2API_KEY` or `LOOM_MAAS_KEY` was available, so real model E2E remains unverified.
 
-M4 validation (2026-12-14 rework) reports **197 workspace tests passed**, strict Clippy with `-D warnings` passed, and conformance **7/7** passed. `python3 target/m4-e2e.py` retained `target/m4-live/summary.json` with `all_passed: true`. The user-entry harness loaded and invoked a real temporary `SKILL.md` through `--skill`, discovered and called a real local stdio MCP server from configuration, rejected its write-effect tool once at approval, and opened the real Studio home page with authenticated session APIs and a 401 unauthenticated check. The local harness reports `real_model: false` because no `SUB2API_KEY` or `LOOM_MAAS_KEY` was available; provider-backed external-model E2E remains unverified. The latest loopback run exercised the CLI `--skill` entry with a temporary profile and recorded the resulting completed session outcome.
+M4 validation (2026-12-14 rework) reports **198 workspace tests passed**, strict Clippy with `-D warnings` passed, and conformance **7/7** passed. `target/m4-live/summary.json` records loopback Skills/MCP/Studio evidence; no external provider key was available for that run.
+
+M5 macOS remeasurement (2026-12-15, Apple M5, macOS 27.2 arm64, Rust 1.99.1, latest release binary):
+
+| Metric | Result | Method |
+| --- | --- | --- |
+| Fresh-process `--version` | **12.87 ms median** | Python `time.perf_counter()` over five launches; samples 12.18, 11.87, 13.74, 13.68 and 12.87 ms. |
+| Single-session RSS | **10,944 KiB (10.69 MiB)** | Local mock OpenAI-compatible SSE provider; sampled with `ps -o rss= -p PID` after the first provider request arrived and before process exit. |
+| Stripped binary | **6,888,288 bytes (6.6 MiB)** | `stat -f %z target/release/loom-code`. |
+
+M5 governance bench (loopback equivalent, `real_model: false`) was run only after the frozen registration commit `cc88f03`. Raw evidence is [`target/m5-bench/result.json`](target/m5-bench/result.json). The deliberately ungated bare loop recorded 1 unapproved write, 1 overspend, 1 duplicate side effect, 1 post-approval argument change, and 0/1 rollback successes. The loom-code side ran the 19-case runtime governance suite successfully; its raw results and journal paths are retained in the evidence file, without reclassifying the synthetic baseline metrics.
 
 ## Verify
 

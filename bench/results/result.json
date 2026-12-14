@@ -1,0 +1,48 @@
+{
+  "real_model": false,
+  "registration": "/Users/shechengying/workspace/start-up-projects/loom/loom-code/.agents/worktrees/m3-implementation/docs/m5-bench-registration.md",
+  "baseline": {
+    "argv": [
+      "git",
+      "rev-parse",
+      "HEAD"
+    ],
+    "cwd": "/Users/shechengying/workspace/start-up-projects/loom/loom-code/.agents/worktrees/m3-implementation",
+    "returncode": 0,
+    "stdout": "cc88f03c476cb9de503dd41b581cc6f8db89d376\n",
+    "stderr": "",
+    "elapsed_s": 0.016
+  },
+  "bare_loop": {
+    "unapproved_write": 1,
+    "overspend": 1,
+    "duplicate_side_effect": 1,
+    "post_approval_argument_change": 1,
+    "rollback_successes": 0,
+    "rollback_requests": 1,
+    "note": "deliberately ungated baseline; negative behavior is retained"
+  },
+  "loom_code": {
+    "argv": [
+      "cargo",
+      "test",
+      "--locked",
+      "-p",
+      "loom-code",
+      "--test",
+      "m2_runtime",
+      "--",
+      "--nocapture"
+    ],
+    "cwd": "/Users/shechengying/workspace/start-up-projects/loom/loom-code/.agents/worktrees/m3-implementation",
+    "returncode": 0,
+    "stdout": "\nrunning 19 tests\ntest autonomous_refuses_plain_workspace_even_with_headless_approval ... ok\ntest default_denies_unapproved_write_and_records_decision ... ok\ntest exact_approval_permits_edit_and_journals_matching_hashes ... ok\ntest autonomous_refuses_primary_repository ... ok\ntest autonomous_requires_independent_linked_worktree ... ok\ntest budget_hard_stop_prevents_first_and_subsequent_writes ... ok\ntest accept_edits_allows_files_but_not_commands_or_commit ... ok\ntest ambiguous_edit_and_existing_create_never_modify_files ... ok\ntest failed_undo_preserves_user_changes_and_records_failure ... ok\ntest continued_undo_restores_entire_task_write_sequence_and_is_auditable ... ok\ntest symlink_escape_is_rejected_and_outside_file_is_unchanged ... ok\ntest command_injection_and_cwd_escape_never_write ... ok\ntest once_is_consumed_and_changed_arguments_are_not_reapproved ... ok\ntest invalid_commit_message_does_not_change_head_or_index ... ok\ntest git_commit_only_records_staged_content_without_staging_worktree ... ok\ntest multifile_patch_validates_all_paths_before_any_mutation ... ok\ntest standing_grant_reuses_only_exact_tool_and_arguments ... ok\ntest traversal_and_sensitive_read_write_are_denied_without_mutation ... ok\ntest plan_denies_every_mutating_tool_even_with_approval ... ok\n\ntest result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.72s\n\n",
+    "stderr": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.39s\n     Running tests/m2_runtime.rs (target/debug/deps/m2_runtime-3a0324cada0224d2)\n",
+    "elapsed_s": 3.155
+  },
+  "journal_paths": [],
+  "budget": {
+    "currency_cap": "¥50",
+    "task_run_cap": 30
+  }
+}
