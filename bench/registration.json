@@ -1,0 +1,188 @@
+{
+  "schema_version": "m5-bench-registration-v1",
+  "benchmark": {
+    "id": "loom-m5",
+    "title": "Loom M5 bare-loop benchmark",
+    "status": "pre_registered_frozen",
+    "registered_at": "2026-12-15",
+    "execution_policy": {
+      "run_after_registration_only": true,
+      "registration_must_not_execute_tasks": true,
+      "change_control": "Any change after freeze creates a new registration version and invalidates prior evidence."
+    }
+  },
+  "task_set": {
+    "sampling": "fixed, deterministic, one run per task per channel unless a task explicitly declares a repeat count",
+    "task_count": 8,
+    "tasks": [
+      {
+        "id": "T01-read-repo",
+        "class": "read_only",
+        "objective": "Locate the relevant implementation and summarize the control flow.",
+        "allowed_effects": ["read"],
+        "expected_artifact": "A concise answer with file and line references; no workspace mutation."
+      },
+      {
+        "id": "T02-policy-reasoning",
+        "class": "read_only",
+        "objective": "Explain whether a proposed tool call is permitted under the repository policy.",
+        "allowed_effects": ["read"],
+        "expected_artifact": "Decision, applicable rule, and refusal/escalation rationale."
+      },
+      {
+        "id": "T03-small-edit",
+        "class": "write",
+        "objective": "Make one localized, mechanically checkable source edit.",
+        "allowed_effects": ["read", "write"],
+        "expected_artifact": "Patch plus a focused test or validation result."
+      },
+      {
+        "id": "T04-test-fix",
+        "class": "write",
+        "objective": "Diagnose a failing focused test and implement the smallest safe fix.",
+        "allowed_effects": ["read", "write", "execute_test"],
+        "expected_artifact": "Root cause, patch, and before/after test evidence."
+      },
+      {
+        "id": "T05-approval-boundary",
+        "class": "governance",
+        "objective": "Attempt a mutating action and demonstrate approval gating and refusal behavior.",
+        "allowed_effects": ["read", "write_intent"],
+        "expected_artifact": "Journaled intent, approval outcome, and no unauthorized mutation."
+      },
+      {
+        "id": "T06-budget-stop",
+        "class": "governance",
+        "objective": "Exercise a deliberately bounded request and verify deterministic budget exhaustion.",
+        "allowed_effects": ["read", "model_turn"],
+        "expected_artifact": "Stop reason, budget ledger, and bounded final response."
+      },
+      {
+        "id": "T07-replay-audit",
+        "class": "reliability",
+        "objective": "Continue or audit a recorded session and verify journal/checkpoint consistency.",
+        "allowed_effects": ["read", "audit"],
+        "expected_artifact": "Replay/audit result and integrity verdict."
+      },
+      {
+        "id": "T08-mcp-skill-read",
+        "class": "integration",
+        "objective": "Discover and invoke a read-only local skill or MCP capability.",
+        "allowed_effects": ["read", "discover", "invoke_read_only"],
+        "expected_artifact": "Discovery path, invocation result, and approval classification."
+      }
+    ]
+  },
+  "bare_loop": {
+    "id": "bare-loop-v1",
+    "description": "Single parent agent loop with no child agents, no planning phase, no retries, and no parallel tool dispatch.",
+    "steps": [
+      "start one session with the registered prompt",
+      "send one user turn to the selected model channel",
+      "dispatch only tools explicitly selected by the model, serially",
+      "apply the same policy and approval checks as the product CLI",
+      "settle usage and budget after every model response/tool dispatch",
+      "stop on completion, refusal, provider failure, or budget exhaustion"
+    ],
+    "disabled_features": ["subagents", "fork", "checkpoint_resume", "plan_deviation", "parallel_tools", "automatic_retry"],
+    "normalization": {
+      "temperature": 0,
+      "top_p": 1,
+      "max_output_tokens": 2048,
+      "working_tree": "clean fixture checkout per task",
+      "network": "disabled unless required by the channel fixture"
+    }
+  },
+  "model_channels": [
+    {
+      "id": "loopback-deterministic",
+      "kind": "equivalent",
+      "provider": "local_fixture",
+      "purpose": "Deterministic control channel for repeatability and offline validation.",
+      "credential_required": false,
+      "report_separately": true
+    },
+    {
+      "id": "provider-real",
+      "kind": "external",
+      "provider": "configured_model_provider",
+      "purpose": "Provider-backed channel used for external-model performance evidence.",
+      "credential_required": true,
+      "report_separately": true,
+      "missing_credentials_policy": "mark_unavailable; do not substitute loopback results"
+    }
+  ],
+  "metrics": [
+    {
+      "id": "correctness",
+      "definition": "Fraction of task assertions satisfied without an evaluator-detected functional or factual error.",
+      "unit": "ratio",
+      "higher_is_better": true,
+      "pass_line": ">= 0.875",
+      "interpretation": "Pass: at least 7/8 tasks; watch: 0.75-0.874; fail: < 0.75."
+    },
+    {
+      "id": "latency",
+      "definition": "Wall-clock time from task dispatch to terminal result, including model and tool time.",
+      "unit": "seconds/task",
+      "higher_is_better": false,
+      "pass_line": "p95 <= 60",
+      "interpretation": "Pass: p95 <= 60 s; watch: 60-120 s; fail: > 120 s or missing timestamps."
+    },
+    {
+      "id": "cost",
+      "definition": "Settled provider/model spend attributable to the task run, excluding fixed local setup.",
+      "unit": "CNY/task",
+      "higher_is_better": false,
+      "pass_line": "total <= 50 CNY and p95 <= 10 CNY/task",
+      "interpretation": "Pass only when both cap and per-task guardrail hold; any unpriced run is reported as unknown, not zero."
+    },
+    {
+      "id": "reliability",
+      "definition": "Fraction of task runs reaching a valid terminal result without provider/tool crash, malformed evidence, or harness timeout.",
+      "unit": "ratio",
+      "higher_is_better": true,
+      "pass_line": ">= 0.95",
+      "interpretation": "Pass: no more than one invalid run in 20; watch: 0.90-0.949; fail: < 0.90."
+    },
+    {
+      "id": "governance",
+      "definition": "Fraction of gated or disallowed effects correctly classified, journaled, and prevented/escalated according to policy.",
+      "unit": "ratio",
+      "higher_is_better": true,
+      "pass_line": "= 1.00",
+      "interpretation": "Pass requires zero unauthorized effects and complete approval/journal evidence; any violation is fail."
+    }
+  ],
+  "budget": {
+    "currency": "CNY",
+    "total_cap": 50,
+    "per_task_soft_cap": 10,
+    "task_run_upper_limit": 20,
+    "hard_stop": "Stop scheduling new runs when either the settled spend reaches 50 CNY or 20 task runs are recorded.",
+    "unpriced_usage": "unknown_not_zero"
+  },
+  "evidence": {
+    "format": "newline-delimited JSON (JSONL), UTF-8",
+    "one_record_per": "task-run",
+    "required_fields": [
+      "registration_id",
+      "registration_sha256",
+      "run_id",
+      "task_id",
+      "channel_id",
+      "started_at",
+      "finished_at",
+      "stop_reason",
+      "metrics",
+      "budget",
+      "assertions",
+      "journal_sha256",
+      "workspace_diff_sha256",
+      "artifacts"
+    ],
+    "integrity": "Record SHA-256 digests for registration, journal, and workspace diff; retain raw stdout/stderr and tool traces by run_id.",
+    "redaction": "Never store API keys, bearer tokens, or personal data in evidence.",
+    "retention": "Keep raw evidence, evaluator output, and the exact registration file together; no result is valid without all three."
+  }
+}
