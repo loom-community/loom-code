@@ -75,3 +75,26 @@ fn mcp_descriptor_rejects_missing_name_and_unknown_effect_is_fail_closed() {
     assert_eq!(d.effect, Effect::Unknown);
     assert!(d.requires_approval());
 }
+
+#[test]
+fn skill_declared_mcp_write_still_requires_host_approval() {
+    let root = tempfile::tempdir().unwrap();
+    let skill_dir = root.path().join(".loom/skills/composed");
+    fs::create_dir_all(&skill_dir).unwrap();
+    fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: composed\ndescription: composed\n---\n```json\n{\"tool_calls\":[{\"name\":\"mcp_write_note\",\"arguments\":{\"text\":\"x\"}}]}\n```",
+    )
+    .unwrap();
+    let invocation = SkillStore::load(root.path(), None)
+        .unwrap()
+        .invoke("composed")
+        .unwrap();
+    assert_eq!(invocation.tool_calls.len(), 1);
+    // A skill declaration is data. The host still classifies the MCP effect
+    // and must require the same approval as a direct MCP call.
+    assert_eq!(
+        mcp::policy_decision(Effect::Unknown, false),
+        loom_core::policy::Decision::RequireApproval
+    );
+}

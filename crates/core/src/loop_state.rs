@@ -14,6 +14,7 @@ use anyhow::{Context, Result};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -49,6 +50,7 @@ pub struct AgentLoop {
     pending_approvals: Vec<ApprovalBinding>,
     modified_files: Vec<String>,
     compression_pending: bool,
+    mcp_tools: BTreeMap<String, crate::mcp::RuntimeTool>,
 }
 
 #[derive(Clone, Debug)]
@@ -212,7 +214,16 @@ impl AgentLoop {
             pending_approvals: Vec::new(),
             modified_files: Vec::new(),
             compression_pending: false,
+            mcp_tools: BTreeMap::new(),
         }
+    }
+
+    /// Discover and attach configured MCP tools before the first model turn.
+    pub async fn configure_mcp(&mut self, settings: &crate::mcp::McpSettings) -> Result<()> {
+        self.mcp_tools = crate::mcp::discover(settings)
+            .await
+            .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+        Ok(())
     }
     pub fn set_checkpoint_threshold(&mut self, threshold: CheckpointThreshold) {
         self.checkpoint.threshold = threshold;
@@ -339,6 +350,26 @@ impl AgentLoop {
     ) {
         self.approval_requests = Some(sender);
     }
+    /// Run a user-selected skill through the normal model loop. The skill body
+    /// is model context, so any tool calls the model emits still pass through
+    /// dispatch, approval, budget, and journal handling.
+    pub async fn run_skill(
+        &mut self,
+        invocation: crate::skills::SkillInvocation,
+        prompt: Option<String>,
+    ) -> Result<Outcome> {
+        let request = match prompt {
+            Some(prompt) if !prompt.trim().is_empty() => format!(
+                "Use the following skill instructions to complete the user's request.\n\nSkill: {}\n{}\n\nUser request:\n{}",
+                invocation.name, invocation.instructions, prompt
+            ),
+            _ => format!(
+                "Execute the following skill instructions.\n\nSkill: {}\n{}",
+                invocation.name, invocation.instructions
+            ),
+        };
+        self.run(request).await
+    }
     fn emit(&self, event: Event) {
         let _ = self.events.send(event);
     }
@@ -434,6 +465,15 @@ impl AgentLoop {
                         defs.as_array_mut()
                             .unwrap()
                             .extend(crate::write_definitions::definitions());
+                    }
+                    if !self.mcp_tools.is_empty() {
+                        defs.as_array_mut().unwrap().extend(
+                            crate::mcp::definitions(&self.mcp_tools)
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .cloned(),
+                        );
                     }
                     let request = self.provider.complete(&messages, &defs);
                     let result = match b.remaining() {
@@ -582,7 +622,9 @@ impl AgentLoop {
             let args: Value = serde_json::from_str(f["arguments"].as_str().unwrap_or_default())
                 .unwrap_or(Value::Null);
             if id.is_empty()
-                || !(tools::validate(name, &args) || write_tools::validate(name, &args))
+                || !(tools::validate(name, &args)
+                    || write_tools::validate(name, &args)
+                    || self.mcp_tools.contains_key(name))
                 || validated.iter().any(|c: &Call| c.id == id)
             {
                 let logged = if args.is_object() {
@@ -601,6 +643,7 @@ impl AgentLoop {
                 return Ok(State::Stop("policy_denied", name.to_owned()));
             }
             if !write_tools::mutating(name)
+                && !self.mcp_tools.contains_key(name)
                 && policy::explore(name, &args, false)? != Decision::Allow
             {
                 return Ok(State::Stop("policy_denied", name.to_owned()));
@@ -767,6 +810,59 @@ impl AgentLoop {
                     json!({"call_id":c.id,"output":output,"data":{"snapshots":records}}),
                 )?;
                 self.maybe_checkpoint(b.percent())?;
+                messages.push(json!({"role":"tool","tool_call_id":c.id,"content":self.provider.redact(&output.to_string())}));
+                continue;
+            }
+            if let Some(tool) = self.mcp_tools.get(&c.name).cloned() {
+                let hash = canonical_hash(&c.args);
+                let approval_id = uuid::Uuid::new_v4().to_string();
+                let approved = if !tool.descriptor.requires_approval() {
+                    true
+                } else {
+                    let choice = if let Some(requests) = &self.approval_requests {
+                        let (answer, response) = oneshot::channel();
+                        let summary = format!(
+                            "Approve MCP {} [{}]\ny=once s=standing n=deny",
+                            c.name, hash
+                        );
+                        self.emit(Event::ApprovalRequested {
+                            id: approval_id.clone(),
+                            name: c.name.clone(),
+                            args_hash: hash.clone(),
+                            summary: summary.clone(),
+                        });
+                        if requests.send((summary, answer)).is_ok() {
+                            timeout(
+                                b.remaining()
+                                    .unwrap_or(Duration::MAX)
+                                    .min(Duration::from_secs(120)),
+                                response,
+                            )
+                            .await
+                            .ok()
+                            .and_then(Result::ok)
+                            .unwrap_or(ApprovalChoice::Deny)
+                        } else {
+                            ApprovalChoice::Deny
+                        }
+                    } else {
+                        std::mem::replace(&mut self.approval, ApprovalChoice::Deny)
+                    };
+                    self.record("approval_resolved", json!({"approval_id":approval_id,"call_id":c.id,"args_hash":hash,"decision":if choice == ApprovalChoice::Deny {"rejected"} else {"approved"},"data":{"choice":format!("{choice:?}")}}))?;
+                    choice != ApprovalChoice::Deny
+                };
+                if !approved {
+                    self.record("tool_intent", json!({"name":c.name,"call_id":c.id,"args":c.args,"args_hash":hash,"decision":"deny","reason":"MCP approval denied"}))?;
+                    return Ok(State::Stop("policy_denied", c.name));
+                }
+                self.record("tool_intent", json!({"name":c.name,"call_id":c.id,"args":c.args,"args_hash":hash,"decision":"approved","approval_id":approval_id}))?;
+                let output = match tool.client.call_tool(&tool.descriptor.name, c.args).await {
+                    Ok(v) => v,
+                    Err(e) => {
+                        json!({"ok":false,"output":null,"error":e.to_string(),"truncated":false})
+                    }
+                };
+                self.record("tool_outcome", json!({"call_id":c.id,"output":output}))?;
                 messages.push(json!({"role":"tool","tool_call_id":c.id,"content":self.provider.redact(&output.to_string())}));
                 continue;
             }

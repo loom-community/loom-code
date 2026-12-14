@@ -251,7 +251,10 @@ fn run(args: Args) -> Result<u8> {
         let root = studio_data_root(&env::current_dir()?)?;
         let listener = std::net::TcpListener::bind(("127.0.0.1", args.studio_port))?;
         let address = listener.local_addr()?;
-        println!("Studio listening at http://{address}/ (Bearer token required)");
+        println!(
+            "Studio listening at http://{address}/?token={} (Bearer token required)",
+            studio::token_query_value(&token)
+        );
         studio::serve(
             listener,
             studio::StudioState {
@@ -261,17 +264,20 @@ fn run(args: Args) -> Result<u8> {
         )?;
         return Ok(0);
     }
-    if args.list_skills || args.skill.is_some() {
+    if args.list_skills {
         let root = env::current_dir()?;
         let home = env::var_os("HOME").map(PathBuf::from);
         let store = SkillStore::load(&root, home.as_deref())?;
-        if let Some(name) = args.skill {
-            println!("{}", serde_json::to_string(&store.invoke(&name)?)?);
-        } else {
-            println!("{}", serde_json::to_string(store.list())?);
-        }
+        println!("{}", serde_json::to_string(store.list())?);
         return Ok(0);
     }
+    let skill = if let Some(name) = args.skill {
+        let root = env::current_dir()?;
+        let home = env::var_os("HOME").map(PathBuf::from);
+        Some(SkillStore::load(&root, home.as_deref())?.invoke(&name)?)
+    } else {
+        None
+    };
     let fork = args.fork.as_deref().map(parse_fork).transpose()?;
     let mut config = Config::load(args.profile)?;
     if let Some(path) = args.mcp_config {
@@ -286,6 +292,7 @@ fn run(args: Args) -> Result<u8> {
     Runtime::new()?.block_on(start(
         config,
         args.prompt,
+        skill,
         args.resume,
         fork,
         RuntimeMode::parse(&args.permission_mode)?,
@@ -328,6 +335,7 @@ fn open_fork_session(_root: &Path, _spec: ForkSpec) -> Result<Session> {
 async fn start(
     config: Config,
     prompt: Option<String>,
+    skill: Option<loom_core::skills::SkillInvocation>,
     resume: bool,
     fork: Option<ForkSpec>,
     mode: RuntimeMode,
@@ -357,13 +365,18 @@ async fn start(
         rates,
         events,
     );
+    agent
+        .configure_mcp(&config.mcp)
+        .await
+        .context("MCP discovery failed")?;
     agent.set_mode(mode);
     if let Some(role) = role {
         let child_id = child_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         let parent_id = parent_session.unwrap_or_else(|| agent.session_id().to_owned());
         agent.set_role(SubagentSpec::new(child_id, parent_id, role), root.clone())?;
     }
-    if let Some(prompt) = prompt {
+    if prompt.is_some() || skill.is_some() {
+        let prompt = prompt.unwrap_or_default();
         match approval {
             Some(choice) => agent.set_approval(choice),
             None => {
@@ -372,7 +385,12 @@ async fn start(
                 spawn_headless_approvals(request_rx);
             }
         }
-        let run = async move { agent.run(prompt).await };
+        let run = async move {
+            match skill {
+                Some(invocation) => agent.run_skill(invocation, Some(prompt)).await,
+                None => agent.run(prompt).await,
+            }
+        };
         let (outcome, ()) = tokio::join!(run, headless_events(event_rx));
         let outcome = outcome.context("agent run failed")?;
         println!("{}", serde_json::to_string(&outcome)?);
@@ -385,7 +403,7 @@ async fn start(
         });
     }
 
-    let (prompts, mut prompt_rx) = unbounded_channel();
+    let (prompts, mut prompt_rx) = unbounded_channel::<String>();
     let (approval_tx, approval_rx) = unbounded_channel();
     agent.set_approval_requests(approval_tx);
     if let Some(choice) = approval {
@@ -393,7 +411,23 @@ async fn start(
     }
     let worker = async {
         while let Some(prompt) = prompt_rx.recv().await {
-            agent.run(prompt).await.context("agent run failed")?;
+            if let Some(rest) = prompt.trim().strip_prefix("/skill ") {
+                let mut parts = rest.splitn(2, |c: char| c.is_whitespace());
+                let name = parts.next().unwrap_or_default();
+                let request = parts
+                    .next()
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .map(str::to_owned);
+                let home = env::var_os("HOME").map(PathBuf::from);
+                let invocation = SkillStore::load(&root, home.as_deref())?.invoke(name)?;
+                agent
+                    .run_skill(invocation, request)
+                    .await
+                    .context("agent skill run failed")?;
+            } else {
+                agent.run(prompt).await.context("agent run failed")?;
+            }
         }
         Ok(())
     };

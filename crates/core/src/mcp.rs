@@ -150,6 +150,61 @@ pub struct McpClient {
     next_id: Arc<std::sync::atomic::AtomicU64>,
 }
 
+/// A discovered MCP tool bound to its server client.
+#[derive(Clone)]
+pub struct RuntimeTool {
+    pub server: String,
+    pub name: String,
+    pub descriptor: ToolDescriptor,
+    pub client: McpClient,
+}
+
+/// Connect to configured servers and discover their tools. Names are prefixed
+/// with the server id to prevent collisions with built-ins or other servers.
+pub async fn discover(settings: &McpSettings) -> Result<BTreeMap<String, RuntimeTool>, McpError> {
+    let mut out = BTreeMap::new();
+    for (server, config) in &settings.servers {
+        let client = match config {
+            McpServerConfig::Stdio { command, args, env } => {
+                McpClient::stdio(command, args, env).await?
+            }
+            McpServerConfig::Http { url } => McpClient::http(url.clone()),
+        };
+        client.initialize().await?;
+        for descriptor in client.list_tools().await? {
+            let exposed = format!("mcp__{server}__{}", descriptor.name);
+            out.insert(
+                exposed.clone(),
+                RuntimeTool {
+                    server: server.clone(),
+                    name: exposed,
+                    descriptor,
+                    client: client.clone(),
+                },
+            );
+        }
+    }
+    Ok(out)
+}
+
+pub fn definitions(tools: &BTreeMap<String, RuntimeTool>) -> Value {
+    Value::Array(
+        tools
+            .values()
+            .map(|tool| {
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": tool.name,
+                        "description": tool.descriptor.description,
+                        "parameters": tool.descriptor.input_schema,
+                    }
+                })
+            })
+            .collect(),
+    )
+}
+
 impl McpClient {
     pub fn disconnected() -> Self {
         Self {
@@ -270,5 +325,73 @@ impl McpClient {
     pub async fn call_tool(&self, name: &str, arguments: Value) -> Result<Value, McpError> {
         self.request("tools/call", json!({"name":name,"arguments":arguments}))
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncReadExt, BufReader},
+        net::TcpListener,
+    };
+
+    #[tokio::test]
+    async fn discovers_and_calls_http_tool() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for _ in 0..3 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new(&mut socket);
+                let mut headers = String::new();
+                while !headers.ends_with("\r\n\r\n") {
+                    reader.read_line(&mut headers).await.unwrap();
+                }
+                let len = headers
+                    .lines()
+                    .find_map(|l| {
+                        l.to_ascii_lowercase()
+                            .strip_prefix("content-length: ")
+                            .map(|v| v.parse::<usize>().unwrap())
+                    })
+                    .unwrap_or(0);
+                let mut body = vec![0; len];
+                reader.read_exact(&mut body).await.unwrap();
+                let request: Value = serde_json::from_slice(&body).unwrap();
+                let result = match request["method"].as_str().unwrap() {
+                    "initialize" => json!({"protocolVersion":"2025-06-18"}),
+                    "tools/list" => {
+                        json!({"tools":[{"name":"ping","description":"ping","annotations":{"sideEffect":"read"},"inputSchema":{"type":"object"}}]})
+                    }
+                    "tools/call" => json!({"content":[{"type":"text","text":"pong"}]}),
+                    _ => json!({}),
+                };
+                let response =
+                    json!({"jsonrpc":"2.0","id":request["id"],"result":result}).to_string();
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    response.len()
+                );
+                socket.write_all(head.as_bytes()).await.unwrap();
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let settings = McpSettings {
+            servers: BTreeMap::from([(
+                "demo".into(),
+                McpServerConfig::Http {
+                    url: format!("http://{addr}"),
+                },
+            )]),
+        };
+        let tools = discover(&settings).await.unwrap();
+        let tool = tools.get("mcp__demo__ping").unwrap();
+        assert_eq!(tool.descriptor.effect, Effect::Read);
+        assert_eq!(
+            tool.client.call_tool("ping", json!({})).await.unwrap()["content"][0]["text"],
+            "pong"
+        );
+        server.await.unwrap();
     }
 }

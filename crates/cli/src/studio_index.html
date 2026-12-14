@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Loom Studio</title>
+<style>
+:root { color-scheme: light; --line: #d9dee7; --muted: #5b6472; --accent: #1d4ed8; --bg: #f6f7f9; }
+* { box-sizing: border-box; }
+body { margin: 0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: #17202b; }
+header { display: flex; align-items: baseline; gap: 12px; padding: 14px 20px; background: #fff; border-bottom: 1px solid var(--line); }
+header h1 { margin: 0; font-size: 19px; }
+header p { margin: 0; color: var(--muted); font-size: 13px; }
+header button { margin-left: auto; }
+main { display: grid; grid-template-columns: 300px 1fr; gap: 16px; padding: 16px 20px; align-items: start; }
+aside, section { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 14px; }
+h2 { margin: 0 0 10px; font-size: 15px; }
+h3 { margin: 18px 0 8px; font-size: 14px; }
+#session-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+#session-list button { display: block; width: 100%; text-align: left; font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; background: #fff; cursor: pointer; overflow-wrap: anywhere; }
+#session-list button.active { border-color: var(--accent); background: #eef2ff; }
+#session-list .sub { display: block; color: var(--muted); font-size: 11px; padding: 2px 9px 0; }
+#status { color: var(--muted); padding: 4px 0; }
+#status.error { color: #b42318; }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0; font-size: 13px; }
+dt { color: var(--muted); }
+dd { margin: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }
+#timeline { list-style: none; margin: 0; padding: 0; border-left: 2px solid var(--line); }
+#timeline li { position: relative; margin: 0 0 10px 14px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+#timeline li::before { content: ""; position: absolute; left: -21px; top: 14px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+#timeline .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; font-size: 13px; }
+#timeline .seq { color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+#timeline .kind { font-weight: 600; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+#timeline .kind.approval { color: #b45309; }
+#timeline .kind.budget { color: #1d4ed8; }
+#timeline .kind.error { color: #b42318; }
+#timeline .kind.tool { color: #067647; }
+#timeline time { color: var(--muted); font-size: 12px; margin-left: auto; }
+details { margin-top: 6px; }
+summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+pre { margin: 6px 0 0; padding: 8px; background: var(--bg); border-radius: 6px; font-size: 12px; overflow-x: auto; }
+button { font: inherit; padding: 5px 12px; border: 1px solid var(--line); border-radius: 6px; background: #fff; cursor: pointer; }
+@media (max-width: 760px) { main { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Loom Studio</h1>
+  <p>Read-only local session view</p>
+  <button id="refresh" type="button">Refresh</button>
+</header>
+<main>
+  <aside>
+    <h2>Sessions</h2>
+    <ol id="session-list"></ol>
+  </aside>
+  <section>
+    <div id="status" role="status"></div>
+    <div id="session-detail" hidden>
+      <h2 id="session-title"></h2>
+      <dl id="session-meta"></dl>
+      <h3>Journal timeline</h3>
+      <ol id="timeline"></ol>
+    </div>
+  </section>
+</main>
+<script>
+'use strict';
+const token = new URLSearchParams(location.search).get('token') || '';
+const listEl = document.getElementById('session-list');
+const statusEl = document.getElementById('status');
+const detailEl = document.getElementById('session-detail');
+const titleEl = document.getElementById('session-title');
+const metaEl = document.getElementById('session-meta');
+const timelineEl = document.getElementById('timeline');
+
+function setStatus(text, isError) {
+  statusEl.textContent = text;
+  statusEl.classList.toggle('error', Boolean(isError));
+}
+function el(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text !== undefined && text !== null) node.textContent = String(text);
+  if (className) node.className = className;
+  return node;
+}
+async function api(path) {
+  const headers = token ? { Authorization: 'Bearer ' + token } : {};
+  const res = await fetch(path, { headers });
+  if (!res.ok) throw new Error('HTTP ' + res.status + ' ' + (await res.text()));
+  return res.json();
+}
+function kindClass(kind) {
+  if (kind.startsWith('approval')) return 'kind approval';
+  if (kind.startsWith('budget') || kind.startsWith('subagent_budget')) return 'kind budget';
+  if (kind === 'error') return 'kind error';
+  if (kind.startsWith('tool')) return 'kind tool';
+  return 'kind';
+}
+function renderSessions(sessions) {
+  listEl.replaceChildren();
+  detailEl.hidden = true;
+  if (!sessions.length) {
+    setStatus('No sessions yet. Run loom-code -p "task" in this project first.');
+    return;
+  }
+  setStatus('');
+  for (const session of sessions) {
+    const item = el('li');
+    const button = el('button', session.id);
+    button.type = 'button';
+    button.addEventListener('click', () => selectSession(session.id, button));
+    item.append(button);
+    if (session.created_at) item.append(el('span', session.created_at, 'sub'));
+    listEl.append(item);
+  }
+  selectSession(sessions[0].id, listEl.querySelector('button'));
+}
+function renderDetail(data) {
+  detailEl.hidden = false;
+  titleEl.textContent = data.id;
+  const meta = data.meta || {};
+  const journal = data.journal || [];
+  const rows = [
+    ['created_at', meta.created_at],
+    ['parent', data.parent_id || meta.parent_session || 'root session'],
+    ['events', journal.length],
+    ['approvals', (data.approvals || []).length],
+    ['budget events', (data.budget || []).length],
+  ];
+  metaEl.replaceChildren();
+  for (const [key, value] of rows) {
+    metaEl.append(el('dt', key), el('dd', value === undefined || value === null ? '—' : value));
+  }
+  timelineEl.replaceChildren();
+  if (!journal.length) {
+    timelineEl.append(el('li', 'No journal events.'));
+    return;
+  }
+  for (const event of journal) {
+    const item = el('li');
+    const row = el('div', undefined, 'row');
+    row.append(el('span', '#' + event.seq, 'seq'));
+    row.append(el('span', event.kind, kindClass(String(event.kind || ''))));
+    const time = el('time', event.timestamp || '');
+    row.append(time);
+    item.append(row);
+    const details = el('details');
+    details.append(el('summary', 'event payload'));
+    details.append(el('pre', JSON.stringify(event, null, 2)));
+    item.append(details);
+    timelineEl.append(item);
+  }
+}
+async function selectSession(id, button) {
+  for (const other of listEl.querySelectorAll('button')) other.classList.remove('active');
+  if (button) button.classList.add('active');
+  try {
+    renderDetail(await api('/api/sessions/' + encodeURIComponent(id)));
+    setStatus('');
+  } catch (err) {
+    setStatus('Cannot load session ' + id + ': ' + err.message, true);
+  }
+}
+async function loadSessions() {
+  if (!token) {
+    setStatus('Missing token. Open this page as /?token=<studio token> — the CLI prints the full URL.', true);
+    return;
+  }
+  try {
+    const data = await api('/api/sessions');
+    renderSessions(data.sessions || []);
+  } catch (err) {
+    setStatus('Cannot load sessions: ' + err.message, true);
+  }
+}
+document.getElementById('refresh').addEventListener('click', loadSessions);
+loadSessions();
+</script>
+</body>
+</html>
