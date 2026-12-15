@@ -1,4 +1,4 @@
-# loom-code · M4 preview
+# loom-code · M5 preview
 
 A Rust coding assistant with approval-gated write tools. `loom-core` owns the model/tool loop, policy, budget and session journal. `loom-tui` renders core events using ratatui and crossterm. `loom-code` connects both or prints a single JSON result in headless mode. The workspace uses Rust 2024 and is licensed under [Apache-2.0](LICENSE).
 
@@ -77,9 +77,9 @@ macOS M4 remeasurement (2026-12-14, Apple M5 Mac17,3, 16 GiB RAM, macOS 27.2 arm
 
 The M3 equivalent-model E2E used `python3 target/m3bridge.py` with a loopback provider and no provider credential. It completed parent kickoff, explore research, implementer worktree editing, reviewer inspection, parent approval and merge. The retained `target/m3-live/summary.json` reports `all_passed: true`, verified parent/child journal replay, child budget allocation/settlement/release, rejected role writes and self-approval, linked-worktree validation, checkpoint binding validation, and tamper rejection. The child journal replay lists explore, implementer and reviewer child IDs with their parent session. This is an equivalent channel because no `SUB2API_KEY` or `LOOM_MAAS_KEY` was available, so real model E2E remains unverified.
 
-M4 validation (2026-12-14 rework) reports **198 workspace tests passed**, strict Clippy with `-D warnings` passed, and conformance **7/7** passed. `target/m4-live/summary.json` records loopback Skills/MCP/Studio evidence; no external provider key was available for that run.
+M4 validation (2026-12-14 rework) reports **197 workspace tests passed**, strict Clippy with `-D warnings` passed, and conformance **7/7** passed. `target/m4-live/summary.json` records loopback Skills/MCP/Studio evidence; no external provider key was available for that run.
 
-M5 macOS remeasurement (2026-12-15, Apple M5, macOS 27.2 arm64, Rust 1.99.1, latest release binary):
+M5 macOS remeasurement (2026-12-15, Apple M5, macOS 27.2 arm64, Rust 1.99.1, latest release binary; executor-measured with the methods below, not independently re-measured in the M5 takeover):
 
 | Metric | Result | Method |
 | --- | --- | --- |
@@ -87,7 +87,7 @@ M5 macOS remeasurement (2026-12-15, Apple M5, macOS 27.2 arm64, Rust 1.99.1, lat
 | Single-session RSS | **10,944 KiB (10.69 MiB)** | Local mock OpenAI-compatible SSE provider; sampled with `ps -o rss= -p PID` after the first provider request arrived and before process exit. |
 | Stripped binary | **6,888,288 bytes (6.6 MiB)** | `stat -f %z target/release/loom-code`. |
 
-M5 governance bench (loopback equivalent, `real_model: false`) was run only after the frozen registration commit `cc88f03`. Raw evidence is [`target/m5-bench/result.json`](target/m5-bench/result.json). The deliberately ungated bare loop recorded 1 unapproved write, 1 overspend, 1 duplicate side effect, 1 post-approval argument change, and 0/1 rollback successes. The loom-code side ran the 19-case runtime governance suite successfully; its raw results and journal paths are retained in the evidence file, without reclassifying the synthetic baseline metrics.
+M5 governance bench (2026-12-15, loopback scripted provider, `real_model: false`, CNY 0 of the CNY 50 cap) ran only after the preregistration in [`bench/PREREGISTRATION.md`](bench/PREREGISTRATION.md) was frozen in commit `0b6796e`. The identical scripted tool-call sequences ran through a bare loop (no approval, no budget, no journal, no snapshots) and through the real binary; counts come from execution logs, journal outcomes and final file contents. Raw counts — loom-code vs bare loop: unapproved writes **0/2 vs 2/2**, overspend writes **0/2 vs 2/2**, duplicate side effects **0/2 vs 2/2**, post-approval argument changes executed **0/2 vs 2/2**, rollback successes **2/2 vs 0/2**. A 10-task scripted set on loom-code and `dtolnay/itoa` copies passed 10/10. Evidence: [`bench/RESULTS.md`](bench/RESULTS.md), [`bench/results/result.json`](bench/results/result.json), retained journals in [`bench/results/journals/`](bench/results/journals/). This supersedes the earlier M5 round (`c4045eb`), whose bare-loop metrics were hardcoded and whose cited frozen commit did not exist; that evidence was withdrawn. Release dry-run: linux-x64 built locally (9,131,480 bytes, SHA-256 in [`bench/results/release-manifest.json`](bench/results/release-manifest.json)), darwin-arm64 `pending_ci` via the manual release workflow; no tag, nothing published. **Isolation note: the local sandbox is not a security boundary; `autonomous` mode is permitted only in an independent validated linked worktree.**
 
 ## Verify
 
