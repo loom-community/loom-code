@@ -160,7 +160,25 @@ jobs:
             $makensis = (Get-Command makensis.exe -ErrorAction Stop).Source
           }
           $nsi = Join-Path $env:RUNNER_TEMP 'loom-code.nsi'; $nsisOut = Join-Path $dist "loom-code_$env:VERSION`_x64-setup.exe"
-          @("!include MUI2.nsh", 'Name "loom-code"', "OutFile `"$nsisOut`"", 'InstallDir "$PROGRAMFILES64\loom-code"', 'RequestExecutionLevel admin', 'Section', 'SetOutPath "$INSTDIR"', "File `"$bin`"", 'WriteUninstaller "$INSTDIR\uninstall.exe"', 'SectionEnd', 'Section "Uninstall"', 'Delete "$INSTDIR\loom-code.exe"', 'Delete "$INSTDIR\uninstall.exe"', 'RMDir "$INSTDIR"', 'SectionEnd') | Set-Content -Path $nsi -Encoding ASCII
+          $script = @'
+!include MUI2.nsh
+Name "loom-code"
+OutFile "__OUTFILE__"
+InstallDir "$PROGRAMFILES64\loom-code"
+RequestExecutionLevel admin
+Section
+  SetOutPath "$INSTDIR"
+  File "__BINARY__"
+  WriteUninstaller "$INSTDIR\uninstall.exe"
+SectionEnd
+Section "Uninstall"
+  Delete "$INSTDIR\loom-code.exe"
+  Delete "$INSTDIR\uninstall.exe"
+  RMDir "$INSTDIR"
+SectionEnd
+'@
+          $script = $script.Replace('__OUTFILE__', $nsisOut).Replace('__BINARY__', $bin)
+          Set-Content -Path $nsi -Value $script -Encoding ASCII
           & $makensis $nsi; if ($LASTEXITCODE -ne 0) { throw 'makensis failed' }
       - name: Ensure Linux tarball
         if: matrix.platform == 'linux-x64'
