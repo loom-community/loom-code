@@ -280,7 +280,7 @@ mod tests {
         assert_eq!(
             Provider::new(profile("https://example.org/v1"))
                 .unwrap()
-                .redact("a loom-core b"),
+                .redact("a loom-code-core b"),
             "a [REDACTED] b"
         );
     }
@@ -302,7 +302,7 @@ mod tests {
                 }
                 assert!(headers.starts_with("POST /v1/chat/completions "));
                 let headers = headers.to_ascii_lowercase();
-                assert!(headers.contains("authorization: bearer loom-core\r\n"));
+                assert!(headers.contains("authorization: bearer loom-code-core\r\n"));
                 assert!(headers.contains("user-agent: loom-test\r\n"));
                 let length = headers
                     .lines()

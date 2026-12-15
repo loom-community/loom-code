@@ -9,8 +9,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use loom_core::policy::{self, Decision, Mode};
-use loom_core::{canonical, journal};
+use loom_code_core::policy::{self, Decision, Mode};
+use loom_code_core::{canonical, journal};
 use serde::Deserialize;
 use serde_json::Value;
 

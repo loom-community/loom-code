@@ -3,12 +3,18 @@ name = "loom-code"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "Governance-first Rust coding assistant: approval-gated writes, hard budgets, replayable session journal"
+repository = "https://github.com/loom-community/loom-code"
+homepage = "https://github.com/loom-community/loom-code"
+readme = "../../README.md"
+keywords = ["coding-agent", "cli", "ai", "approval", "journal"]
+categories = ["command-line-utilities", "development-tools"]
 
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
-loom-core = { path = "../core" }
-loom-tui = { path = "../tui" }
+loom-code-core = { path = "../core", version = "0.1.0" }
+loom-code-tui = { path = "../tui", version = "0.1.0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"

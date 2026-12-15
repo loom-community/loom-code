@@ -1,5 +1,5 @@
 //! M4 boundary tests. These intentionally exercise the public security APIs.
-use loom_core::{
+use loom_code_core::{
     mcp::{self, Effect, McpClient, ToolDescriptor},
     skills::SkillStore,
 };
@@ -27,19 +27,19 @@ fn skill_invocation_cannot_self_approve_or_execute() {
 fn mcp_unknown_or_write_effect_never_bypasses_approval() {
     assert_eq!(
         mcp::policy_decision(Effect::Unknown, false),
-        loom_core::policy::Decision::RequireApproval
+        loom_code_core::policy::Decision::RequireApproval
     );
     assert_eq!(
         mcp::policy_decision(Effect::LocalWrite, false),
-        loom_core::policy::Decision::RequireApproval
+        loom_code_core::policy::Decision::RequireApproval
     );
     assert_eq!(
         mcp::policy_decision(Effect::External, false),
-        loom_core::policy::Decision::RequireApproval
+        loom_code_core::policy::Decision::RequireApproval
     );
     assert_eq!(
         mcp::policy_decision(Effect::Read, false),
-        loom_core::policy::Decision::Allow
+        loom_code_core::policy::Decision::Allow
     );
     let descriptor =
         ToolDescriptor::from_json(&json!({"name":"fake","annotations":{"sideEffect":"read"}}))
@@ -113,6 +113,6 @@ fn skill_declared_mcp_write_still_requires_host_approval() {
     // and must require the same approval as a direct MCP call.
     assert_eq!(
         mcp::policy_decision(Effect::Unknown, false),
-        loom_core::policy::Decision::RequireApproval
+        loom_code_core::policy::Decision::RequireApproval
     );
 }

@@ -10,7 +10,7 @@ use crossterm::{
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
 use futures_util::StreamExt;
-use loom_core::{Event, loop_state::ApprovalChoice};
+use loom_code_core::{Event, loop_state::ApprovalChoice};
 use ratatui::{
     Frame, Terminal,
     backend::CrosstermBackend,

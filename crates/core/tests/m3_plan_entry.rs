@@ -1,4 +1,4 @@
-use loom_core::plan::{Plan, PlanStatus, PlanStep};
+use loom_code_core::plan::{Plan, PlanStatus, PlanStep};
 use serde_json::json;
 
 #[test]

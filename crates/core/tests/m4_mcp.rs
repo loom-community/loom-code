@@ -1,4 +1,4 @@
-use loom_core::{
+use loom_code_core::{
     mcp::{Effect, McpClient, McpError, ToolDescriptor, policy_decision, scrub_env},
     policy::Decision,
 };

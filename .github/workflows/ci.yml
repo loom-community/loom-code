@@ -13,7 +13,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - name: LOOM conformance
-        run: cargo test --locked -p loom-core --test conformance -- --nocapture
+        run: cargo test --locked -p loom-code-core --test conformance -- --nocapture
       - name: Release preparation dry-run
         run: python3 scripts/release_dry_run.py --output target/release-dry-run
       - name: Release preparation tests

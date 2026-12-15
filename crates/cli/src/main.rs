@@ -9,7 +9,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
-use loom_core::{
+use loom_code_core::{
     Event,
     budget::Limits,
     fork::fork_session,
@@ -175,7 +175,7 @@ struct Config {
     #[serde(default)]
     output_usd_per_million: f64,
     #[serde(default)]
-    mcp: loom_core::mcp::McpSettings,
+    mcp: loom_code_core::mcp::McpSettings,
 }
 
 fn default_limits() -> Limits {
@@ -335,7 +335,7 @@ fn open_fork_session(_root: &Path, _spec: ForkSpec) -> Result<Session> {
 async fn start(
     config: Config,
     prompt: Option<String>,
-    skill: Option<loom_core::skills::SkillInvocation>,
+    skill: Option<loom_code_core::skills::SkillInvocation>,
     resume: bool,
     fork: Option<ForkSpec>,
     mode: RuntimeMode,
@@ -432,7 +432,7 @@ async fn start(
         Ok(())
     };
     tokio::select! {
-        result = loom_tui::run(model, prompts, event_rx, approval_rx) => result,
+        result = loom_code_tui::run(model, prompts, event_rx, approval_rx) => result,
         result = worker => result,
     }?;
     Ok(0)

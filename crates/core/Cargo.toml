@@ -1,8 +1,14 @@
 [package]
-name = "loom-core"
+name = "loom-code-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "Core engine for loom-code: approval-gated agent loop, policy, budgets, and session journal"
+repository = "https://github.com/loom-community/loom-code"
+homepage = "https://github.com/loom-community/loom-code"
+readme = "README.md"
+keywords = ["coding-agent", "agent", "governance", "journal", "approval"]
+categories = ["development-tools", "command-line-utilities"]
 
 [dependencies]
 anyhow = "1"

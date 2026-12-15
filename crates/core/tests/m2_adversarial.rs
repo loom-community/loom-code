@@ -1,4 +1,4 @@
-use loom_core::{
+use loom_code_core::{
     budget::{Budget, Limits},
     canonical::canonical_hash,
     policy::approval_identity,
@@ -53,7 +53,7 @@ fn traversal_and_sensitive_paths_refused_for_read_and_write() {
             "{path}"
         );
         assert!(
-            !loom_core::tools::execute(dir.path(), "read_file", &json!({"path":path}))["ok"]
+            !loom_code_core::tools::execute(dir.path(), "read_file", &json!({"path":path}))["ok"]
                 .as_bool()
                 .unwrap()
         );

@@ -1,4 +1,4 @@
-use loom_core::plan::{PathDecision, Plan, PlanStatus, PlanStep};
+use loom_code_core::plan::{PathDecision, Plan, PlanStatus, PlanStep};
 
 #[test]
 fn plan_is_structured_with_id_files_and_risk() {

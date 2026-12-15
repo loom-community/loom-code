@@ -1,14 +1,22 @@
-name: Release dry-run
+name: Release
 
-# Manual only: builds the release matrix and uploads artifacts for
-# inspection. It never creates a tag, a GitHub Release, or a package
-# publication. Channel and version are decided separately.
+# Tag v* builds both platforms and creates a GitHub Release with the
+# binaries and a combined SHA256SUMS.txt. Manual dispatch builds the same
+# matrix and uploads artifacts for inspection only (no release created).
+# crates.io publication is a separate, deliberate step (cargo publish in
+# core -> tui -> cli order); this workflow never publishes packages.
 on:
+  push:
+    tags: ["v*"]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
     strategy:
+      fail-fast: false
       matrix:
         include:
           - platform: darwin-arm64
@@ -22,19 +30,44 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup target add ${{ matrix.target }}
       - run: cargo build --release --locked --target ${{ matrix.target }}
-      - name: SHA256 manifest
+      - name: Package binary and checksum
         run: |
           mkdir -p dist
           cp target/${{ matrix.target }}/release/loom-code \
             dist/loom-code-${{ matrix.platform }}
           cd dist
           if command -v sha256sum >/dev/null; then
-            sha256sum loom-code-${{ matrix.platform }} > SHA256SUMS.txt
+            sha256sum loom-code-${{ matrix.platform }} > loom-code-${{ matrix.platform }}.sha256
           else
-            shasum -a 256 loom-code-${{ matrix.platform }} > SHA256SUMS.txt
+            shasum -a 256 loom-code-${{ matrix.platform }} > loom-code-${{ matrix.platform }}.sha256
           fi
-          cat SHA256SUMS.txt
+          cat loom-code-${{ matrix.platform }}.sha256
       - uses: actions/upload-artifact@v4
         with:
           name: loom-code-${{ matrix.platform }}
           path: dist/
+
+  release:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Combined SHA256SUMS and GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd dist
+          cat loom-code-*.sha256 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "loom-code $GITHUB_REF_NAME" \
+            --generate-notes \
+            loom-code-darwin-arm64 loom-code-linux-x64 SHA256SUMS.txt \
+          || gh release upload "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" --clobber \
+            loom-code-darwin-arm64 loom-code-linux-x64 SHA256SUMS.txt

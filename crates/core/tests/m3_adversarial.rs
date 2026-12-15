@@ -1,10 +1,12 @@
 use anyhow::Result;
-use loom_core::budget::Limits;
-use loom_core::checkpoint::{ApprovalBinding, CheckpointSummary, replay, verify_approval_bindings};
-use loom_core::fork::fork_session;
-use loom_core::plan::{PathDecision, Plan, PlanStep};
-use loom_core::session::Session;
-use loom_core::subagent::{ApprovalRoute, ChildBudget, Role, SubagentError, SubagentSpec};
+use loom_code_core::budget::Limits;
+use loom_code_core::checkpoint::{
+    ApprovalBinding, CheckpointSummary, replay, verify_approval_bindings,
+};
+use loom_code_core::fork::fork_session;
+use loom_code_core::plan::{PathDecision, Plan, PlanStep};
+use loom_code_core::session::Session;
+use loom_code_core::subagent::{ApprovalRoute, ChildBudget, Role, SubagentError, SubagentSpec};
 use serde_json::json;
 use std::fs;
 

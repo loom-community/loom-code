@@ -1,5 +1,5 @@
-use loom_core::budget::Limits;
-use loom_core::subagent::{
+use loom_code_core::budget::Limits;
+use loom_code_core::subagent::{
     ApprovalRoute, ChildBudget, ChildBudgetState, Role, SubagentError, SubagentSpec, Worktree,
 };
 use std::fs;
@@ -100,7 +100,7 @@ fn implementer_write_tools_escalate_to_parent_with_exact_identity() {
     assert_eq!(request.tool, "write_file");
     assert_eq!(
         request.identity,
-        loom_core::policy::approval_identity("write_file", &args).unwrap()
+        loom_code_core::policy::approval_identity("write_file", &args).unwrap()
     );
     // Reads need no approval; children can never approve anything themselves.
     assert_eq!(

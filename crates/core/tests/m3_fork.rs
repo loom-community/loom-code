@@ -1,5 +1,5 @@
 use anyhow::Result;
-use loom_core::{fork::fork_session, session::Session};
+use loom_code_core::{fork::fork_session, session::Session};
 use serde_json::json;
 use std::fs;
 

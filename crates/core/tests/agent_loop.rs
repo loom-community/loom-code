@@ -1,4 +1,4 @@
-use loom_core::{budget::Limits, loop_state::conversation};
+use loom_code_core::{budget::Limits, loop_state::conversation};
 use serde_json::json;
 
 #[test]
@@ -20,6 +20,6 @@ fn resume_keeps_only_completed_turns() {
 #[test]
 fn zero_step_budget_stops_before_request() {
     let limits: Limits = serde_json::from_value(json!({"steps":0})).unwrap();
-    let mut budget = loom_core::budget::Budget::new(limits);
+    let mut budget = loom_code_core::budget::Budget::new(limits);
     assert_eq!(budget.reserve(None), Err("steps"));
 }

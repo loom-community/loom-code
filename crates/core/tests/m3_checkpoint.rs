@@ -1,5 +1,5 @@
 use anyhow::Result;
-use loom_core::checkpoint::{
+use loom_code_core::checkpoint::{
     ApprovalBinding, CheckpointSummary, CheckpointThreshold, ReplayState, replay, save,
     should_checkpoint, verify_approval_bindings,
 };
@@ -58,11 +58,11 @@ fn replay_restores_summary_and_invalidates_changed_approval_hash() -> Result<()>
 fn save_and_recover_roundtrip_verified_journal() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("journal.jsonl");
-    let mut journal = loom_core::journal::Journal::open(&path, "run")?;
+    let mut journal = loom_code_core::journal::Journal::open(&path, "run")?;
     let summary = CheckpointSummary::new(vec!["a".into()], vec![], json!({"tokens": 5}));
     save(&mut journal, &summary)?;
     drop(journal);
-    let recovered = loom_core::checkpoint::recover(&path)?;
+    let recovered = loom_code_core::checkpoint::recover(&path)?;
     assert_eq!(recovered.summary, summary);
     assert!(!fs::read_to_string(path)?.is_empty());
     Ok(())

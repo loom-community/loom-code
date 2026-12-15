@@ -1,5 +1,5 @@
-use loom_core::checkpoint::CheckpointThreshold;
-use loom_core::loop_state::CheckpointConfig;
+use loom_code_core::checkpoint::CheckpointThreshold;
+use loom_code_core::loop_state::CheckpointConfig;
 
 #[test]
 fn default_checkpoint_threshold_is_eighty_percent() {

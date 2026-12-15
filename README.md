@@ -1,6 +1,6 @@
 # loom-code · M5 preview
 
-A Rust coding assistant with approval-gated write tools. `loom-core` owns the model/tool loop, policy, budget and session journal. `loom-tui` renders core events using ratatui and crossterm. `loom-code` connects both or prints a single JSON result in headless mode. The workspace uses Rust 2024 and is licensed under [Apache-2.0](LICENSE).
+A Rust coding assistant with approval-gated write tools. `loom-code-core` owns the model/tool loop, policy, budget and session journal. `loom-code-tui` renders core events using ratatui and crossterm. `loom-code` connects both or prints a single JSON result in headless mode. The workspace uses Rust 2024 and is licensed under [Apache-2.0](LICENSE).
 
 ## Run
 
@@ -95,7 +95,7 @@ M5 governance bench (2026-12-15, loopback scripted provider, `real_model: false`
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
-cargo test --locked -p loom-core --test conformance -- --nocapture
+cargo test --locked -p loom-code-core --test conformance -- --nocapture
 ```
 
 The offline integration suite uses a temporary home and loopback HTTP server. The [vendored vectors](THIRD_PARTY_NOTICES.md) pin LOOM `lane/spec` at `408dc5ed83b5ddefefcf8196d1ebce0127c4b01e`. Golden journal actions are data for validation only. No action in a fixture is executed.
