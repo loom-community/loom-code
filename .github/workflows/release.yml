@@ -15,6 +15,9 @@ jobs:
     name: Package ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
     strategy:
       fail-fast: false
       matrix:
@@ -49,7 +52,12 @@ jobs:
           pkgid="$(cargo pkgid --manifest-path crates/cli/Cargo.toml)"
           echo "version=${pkgid##*@}" >> "$GITHUB_OUTPUT"
       - name: Build release binary
-        run: cargo build --release --locked -p loom-code --target "$TARGET"
+        if: matrix.platform != 'windows-x64'
+        run: cargo build --release --locked -p loom-code --target "${{ matrix.target }}"
+      - name: Build Windows release binary
+        if: matrix.platform == 'windows-x64'
+        shell: pwsh
+        run: cargo build --release --locked -p loom-code --target "${{ matrix.target }}"
       - name: Install cargo-packager
         id: packager
         continue-on-error: true
