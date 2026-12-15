@@ -66,8 +66,12 @@ jobs:
           $ErrorActionPreference = 'Stop'
           choco install nsis -y --no-progress
           if ($LASTEXITCODE -ne 0) { Write-Warning 'NSIS installation failed; fallback will probe the runner and may fail explicitly.' }
-          $makensis = Get-Command makensis.exe -ErrorAction SilentlyContinue
-          if ($makensis) { (Split-Path $makensis.Source) | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append }
+          $nsisCandidates = @(
+            (Get-Command makensis.exe -ErrorAction SilentlyContinue).Source,
+            'C:\Program Files (x86)\NSIS\makensis.exe',
+            'C:\Program Files\NSIS\makensis.exe'
+          ) | Where-Object { $_ -and (Test-Path $_) }
+          if ($nsisCandidates) { Split-Path $nsisCandidates[0] | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append }
       - name: Install cargo-packager
         id: packager
         continue-on-error: true
@@ -153,14 +157,28 @@ jobs:
           Remove-Item -Recurse -Force $dist -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force -Path $dist | Out-Null
           $bin = Join-Path $env:GITHUB_WORKSPACE "target/$env:TARGET/release/loom-code.exe"
-          $makensis = (Get-Command makensis.exe -ErrorAction SilentlyContinue).Source
+          $nsisCandidates = @(
+            (Get-Command makensis.exe -ErrorAction SilentlyContinue).Source,
+            'C:\Program Files (x86)\NSIS\makensis.exe',
+            'C:\Program Files\NSIS\makensis.exe'
+          ) | Where-Object { $_ -and (Test-Path $_) }
+          $makensis = if ($nsisCandidates) { $nsisCandidates[0] } else { $null }
           if (-not $makensis) {
             choco install nsis -y --no-progress
             if ($LASTEXITCODE -ne 0) { throw 'NSIS installation failed and makensis.exe is unavailable' }
-            $makensis = (Get-Command makensis.exe -ErrorAction Stop).Source
+            $nsisCandidates = @(
+              (Get-Command makensis.exe -ErrorAction SilentlyContinue).Source,
+              'C:\Program Files (x86)\NSIS\makensis.exe',
+              'C:\Program Files\NSIS\makensis.exe'
+            ) | Where-Object { $_ -and (Test-Path $_) }
+            if (-not $nsisCandidates) { throw 'NSIS installed but makensis.exe was not found in PATH or fixed paths' }
+            $makensis = $nsisCandidates[0]
           }
           $nsi = Join-Path $env:GITHUB_WORKSPACE 'packaging/windows/installer.nsi'
           $nsisOut = Join-Path $dist "loom-code_$env:VERSION`_x64-setup.exe"
+          Write-Host "makensis=$makensis"
+          Write-Host "nsi=$nsi exists=$([bool](Test-Path $nsi))"
+          Write-Host "binary=$bin exists=$([bool](Test-Path $bin))"
           & $makensis "/DOUTFILE=$nsisOut" "/DBINARY=$bin" $nsi
           if ($LASTEXITCODE -ne 0) { throw 'makensis failed' }
       - name: Ensure Linux tarball
