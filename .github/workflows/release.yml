@@ -152,6 +152,17 @@ jobs:
           $wxsXml = '<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi"><Product Id="*" Name="loom-code" Language="1033" Version="' + $env:VERSION.Split('-')[0] + '" Manufacturer="loom-community" UpgradeCode="D0A6F3B2-4C1E-4A7B-9F2D-6E3C5B8A1F04"><Package InstallerVersion="200" Compressed="yes" InstallScope="perMachine"/><MediaTemplate EmbedCab="yes"/><Feature Id="Main" Level="1"><ComponentRef Id="MainExecutable"/></Feature></Product><Fragment><Directory Id="TARGETDIR" Name="SourceDir"><Directory Id="ProgramFiles64Folder"><Directory Id="INSTALLFOLDER" Name="loom-code"/></Directory></Directory><Component Id="MainExecutable" Guid="*" Win64="yes" Directory="INSTALLFOLDER"><File Id="LoomCodeExe" Source="' + $bin + '" KeyPath="yes"/></Component></Fragment></Wix>'
           Set-Content -Path $wxs -Value $wxsXml -Encoding UTF8
           & $candle -arch x64 -out $obj $wxs; if ($LASTEXITCODE -ne 0) { throw 'candle failed' }; & $light -out $msi $obj; if ($LASTEXITCODE -ne 0) { throw 'light failed' }
+      - name: Ensure Linux tarball
+        if: matrix.platform == 'linux-x64'
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          if ! compgen -G 'dist/*.tar.gz' >/dev/null; then
+            tar -czf "dist/loom-code-${VERSION}-linux-x64.tar.gz" -C "target/$TARGET/release" loom-code
+          fi
       - name: Checksums and platform manifest
         shell: bash
         env:

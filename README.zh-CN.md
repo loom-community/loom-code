@@ -82,7 +82,7 @@ M5 macOS 测量环境：Apple M5、macOS 27.2 arm64、Rust 1.99.1、release 构�
 | provider-backed 单会话 RSS | **10,944 KiB（10.69 MiB）** | 本地 OpenAI-compatible SSE mock，首请求到达后执行 `ps -o rss= -p PID`。 |
 | stripped 二进制 | **6,888,288 bytes（6.6 MiB）** | `stat -f %z target/release/loom-code`。 |
 
-当前本地验证为 workspace **198 个测试用例通过**，严格 Clippy 通过，conformance 7/7 通过。可重跑：
+当前 macOS 本地验证为 workspace **198 个测试用例通过**；托管 CI 基线为 197（平台/测试夹具存在差异）。严格 Clippy 通过，conformance 7/7 通过。三平台安装包 workflow 已准备但尚未发布。可重跑：
 
 ```sh
 cargo fmt --all -- --check
@@ -91,7 +91,7 @@ cargo test --workspace --locked
 cargo test --locked -p loom-code-core --test conformance -- --nocapture
 ```
 
-Release workflow 只准备平台产物，不会静默发布。当前 dry-run 覆盖 darwin-arm64 和 linux-x64 SHA256 manifest；Windows 真机安装和安装包发布仍未验证。
+Release workflow 只准备平台产物，不会静默发布。workflow_dispatch 矩阵覆盖 darwin-arm64（.dmg）、windows-x64（.msi/NSIS）和 linux-x64（.deb + .tar.gz），并生成 SHA256 manifest；安装包尚未发布，Windows/Linux 真机安装仍未验证。
 
 ## 许可证与声明
 
