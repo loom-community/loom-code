@@ -39,7 +39,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Add Rust target
-        run: rustup target add "$TARGET"
+        shell: bash
+        run: rustup target add "${{ matrix.target }}"
       - name: Read package version
         id: version
         shell: bash
