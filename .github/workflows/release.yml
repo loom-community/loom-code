@@ -1,20 +1,20 @@
 name: Release
 
-# Tag v* builds both platforms and creates a GitHub Release with the
-# binaries and a combined SHA256SUMS.txt. Manual dispatch builds the same
-# matrix and uploads artifacts for inspection only (no release created).
-# crates.io publication is a separate, deliberate step (cargo publish in
-# core -> tui -> cli order); this workflow never publishes packages.
+# Tag v* builds all platform installers and creates a GitHub Release. Manual
+# dispatch runs the same matrix but only uploads inspection artifacts.
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
+    name: Package ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -22,52 +22,182 @@ jobs:
           - platform: darwin-arm64
             runner: macos-latest
             target: aarch64-apple-darwin
+            formats: dmg
+          - platform: windows-x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            formats: wix,nsis
           - platform: linux-x64
             runner: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-    runs-on: ${{ matrix.runner }}
+            formats: deb,pacman
+    env:
+      PLATFORM: ${{ matrix.platform }}
+      TARGET: ${{ matrix.target }}
+      FORMATS: ${{ matrix.formats }}
+      CARGO_TERM_COLOR: always
     steps:
       - uses: actions/checkout@v4
-      - run: rustup target add ${{ matrix.target }}
-      - run: cargo build --release --locked --target ${{ matrix.target }}
-      - name: Package binary and checksum
+      - name: Add Rust target
+        run: rustup target add "$TARGET"
+      - name: Read package version
+        id: version
+        shell: bash
         run: |
+          set -euo pipefail
+          pkgid="$(cargo pkgid --manifest-path crates/cli/Cargo.toml)"
+          echo "version=${pkgid##*@}" >> "$GITHUB_OUTPUT"
+      - name: Build release binary
+        run: cargo build --release --locked -p loom-code --target "$TARGET"
+      - name: Install cargo-packager
+        id: packager
+        continue-on-error: true
+        run: cargo install cargo-packager --locked --version 0.11.8
+      - name: Generate cargo-packager configuration
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          cat > packager.release.json <<EOF
+          {"name":"loom-code","productName":"loom-code","version":"$VERSION","identifier":"org.loom-community.loom-code","publisher":"loom-community","description":"Governance-first Rust coding assistant","homepage":"https://github.com/loom-community/loom-code","licenseFile":"LICENSE","binaries":[{"path":"loom-code","main":true}],"resources":["README.md","LICENSE"]}
+          EOF
+      - name: Package with cargo-packager
+        id: package
+        if: steps.packager.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
           mkdir -p dist
-          cp target/${{ matrix.target }}/release/loom-code \
-            dist/loom-code-${{ matrix.platform }}
-          cd dist
-          if command -v sha256sum >/dev/null; then
-            sha256sum loom-code-${{ matrix.platform }} > loom-code-${{ matrix.platform }}.sha256
-          else
-            shasum -a 256 loom-code-${{ matrix.platform }} > loom-code-${{ matrix.platform }}.sha256
-          fi
-          cat loom-code-${{ matrix.platform }}.sha256
+          cargo packager --config packager.release.json --target "$TARGET" --formats "$FORMATS" --out-dir dist --binaries-dir "target/$TARGET/release"
+      - name: Fallback macOS DMG
+        if: matrix.platform == 'darwin-arm64' && (steps.packager.outcome != 'success' || steps.package.outcome != 'success')
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          echo 'cargo-packager failed; using hdiutil fallback' >&2
+          rm -rf dist "$RUNNER_TEMP/dmg-root"
+          app="$RUNNER_TEMP/dmg-root/loom-code.app"
+          mkdir -p dist "$app/Contents/MacOS" "$app/Contents/Resources"
+          cp "target/$TARGET/release/loom-code" "$app/Contents/MacOS/loom-code"
+          cp README.md LICENSE "$app/Contents/Resources/"
+          cat > "$app/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundleExecutable</key><string>loom-code</string>
+            <key>CFBundleIdentifier</key><string>org.loom-community.loom-code</string>
+            <key>CFBundleName</key><string>loom-code</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>$VERSION</string>
+            <key>CFBundleVersion</key><string>$VERSION</string>
+          </dict></plist>
+          EOF
+          ln -s /Applications "$RUNNER_TEMP/dmg-root/Applications"
+          hdiutil create -volname loom-code -srcfolder "$RUNNER_TEMP/dmg-root" -ov -format UDZO "dist/loom-code_${VERSION}_aarch64.dmg"
+      - name: Fallback Linux deb and tar.gz
+        if: matrix.platform == 'linux-x64' && (steps.packager.outcome != 'success' || steps.package.outcome != 'success')
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          echo 'cargo-packager failed; using dpkg-deb/tar fallback' >&2
+          rm -rf dist "$RUNNER_TEMP/debroot" "$RUNNER_TEMP/tarroot"
+          mkdir -p dist "$RUNNER_TEMP/debroot/DEBIAN" "$RUNNER_TEMP/debroot/usr/bin" "$RUNNER_TEMP/debroot/usr/share/doc/loom-code" "$RUNNER_TEMP/tarroot/loom-code"
+          cp "target/$TARGET/release/loom-code" "$RUNNER_TEMP/debroot/usr/bin/loom-code"
+          cp README.md LICENSE "$RUNNER_TEMP/debroot/usr/share/doc/loom-code/"
+          cat > "$RUNNER_TEMP/debroot/DEBIAN/control" <<EOF
+          Package: loom-code
+          Version: $VERSION
+          Architecture: amd64
+          Maintainer: loom-community <noreply@github.com>
+          Section: devel
+          Priority: optional
+          Description: Governance-first Rust coding assistant
+          EOF
+          dpkg-deb --build --root-owner-group "$RUNNER_TEMP/debroot" "dist/loom-code_${VERSION}_amd64.deb"
+          cp "target/$TARGET/release/loom-code" README.md LICENSE "$RUNNER_TEMP/tarroot/loom-code/"
+          tar -czf "dist/loom-code-${VERSION}-linux-x64.tar.gz" -C "$RUNNER_TEMP/tarroot" loom-code
+      - name: Fallback Windows MSI and NSIS
+        if: matrix.platform == 'windows-x64' && (steps.packager.outcome != 'success' || steps.package.outcome != 'success')
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Write-Host 'cargo-packager failed; using WiX/NSIS fallback'
+          $dist = Join-Path $env:GITHUB_WORKSPACE 'dist'
+          Remove-Item -Recurse -Force $dist -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $dist | Out-Null
+          $bin = Join-Path $env:GITHUB_WORKSPACE "target/$env:TARGET/release/loom-code.exe"
+          choco install nsis wixtoolset -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw 'choco install nsis wixtoolset failed' }
+          Import-Module "$env:ChocolateyInstall\helpers\chocolateyProfile.psm1"
+          refreshenv
+          $makensis = (Get-Command makensis.exe -ErrorAction SilentlyContinue).Source
+          $wix = Get-ChildItem -Path ${env:ProgramFiles(x86)} -Directory -Filter 'WiX Toolset*' | Sort-Object Name -Descending | Select-Object -First 1
+          $candle = (Get-Command candle.exe -ErrorAction SilentlyContinue).Source
+          $light = (Get-Command light.exe -ErrorAction SilentlyContinue).Source
+          if (-not $candle) { $candle = Join-Path $wix.FullName 'bin\candle.exe' }
+          if (-not $light) { $light = Join-Path $wix.FullName 'bin\light.exe' }
+          if (-not $makensis -or !(Test-Path $candle) -or !(Test-Path $light)) { throw 'NSIS/WiX fallback tools not found' }
+          $nsi = Join-Path $env:RUNNER_TEMP 'loom-code.nsi'; $nsisOut = Join-Path $dist "loom-code_$env:VERSION`_x64-setup.exe"
+          @("!include MUI2.nsh", 'Name "loom-code"', "OutFile `"$nsisOut`"", 'InstallDir "$PROGRAMFILES64\loom-code"', 'RequestExecutionLevel admin', 'Section', 'SetOutPath "$INSTDIR"', "File `"$bin`"", 'WriteUninstaller "$INSTDIR\uninstall.exe"', 'SectionEnd', 'Section "Uninstall"', 'Delete "$INSTDIR\loom-code.exe"', 'Delete "$INSTDIR\uninstall.exe"', 'RMDir "$INSTDIR"', 'SectionEnd') | Set-Content -Path $nsi -Encoding ASCII
+          & $makensis $nsi; if ($LASTEXITCODE -ne 0) { throw 'makensis failed' }
+          $wxs = Join-Path $env:RUNNER_TEMP 'loom-code.wxs'; $obj = Join-Path $env:RUNNER_TEMP 'loom-code.wixobj'; $msi = Join-Path $dist "loom-code_$env:VERSION`_x64_en-US.msi"
+          $wxsXml = '<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi"><Product Id="*" Name="loom-code" Language="1033" Version="' + $env:VERSION.Split('-')[0] + '" Manufacturer="loom-community" UpgradeCode="D0A6F3B2-4C1E-4A7B-9F2D-6E3C5B8A1F04"><Package InstallerVersion="200" Compressed="yes" InstallScope="perMachine"/><MediaTemplate EmbedCab="yes"/><Feature Id="Main" Level="1"><ComponentRef Id="MainExecutable"/></Feature></Product><Fragment><Directory Id="TARGETDIR" Name="SourceDir"><Directory Id="ProgramFiles64Folder"><Directory Id="INSTALLFOLDER" Name="loom-code"/></Directory></Directory><Component Id="MainExecutable" Guid="*" Win64="yes" Directory="INSTALLFOLDER"><File Id="LoomCodeExe" Source="' + $bin + '" KeyPath="yes"/></Component></Fragment></Wix>'
+          Set-Content -Path $wxs -Value $wxsXml -Encoding UTF8
+          & $candle -arch x64 -out $obj $wxs; if ($LASTEXITCODE -ne 0) { throw 'candle failed' }; & $light -out $msi $obj; if ($LASTEXITCODE -ne 0) { throw 'light failed' }
+      - name: Checksums and platform manifest
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          if [ "$PLATFORM" = windows-x64 ]; then cp "target/$TARGET/release/loom-code.exe" dist/loom-code-$PLATFORM.exe; else cp "target/$TARGET/release/loom-code" dist/loom-code-$PLATFORM; fi
+          cd dist; shopt -s nullglob
+          case "$PLATFORM" in darwin-arm64) ls *.dmg >/dev/null;; windows-x64) ls *.msi >/dev/null; ls *-setup.exe >/dev/null;; linux-x64) ls *.deb >/dev/null; ls *.tar.gz >/dev/null;; esac
+          if command -v sha256sum >/dev/null; then hash='sha256sum'; else hash='shasum -a 256'; fi
+          : > SHA256SUMS-$PLATFORM.txt
+          for f in *; do [ -f "$f" ] || continue; case "$f" in SHA256SUMS-*|release-manifest-*) continue;; esac; eval "$hash \"$f\"" | awk -v f="$f" '{print $1 "  " f}' >> SHA256SUMS-$PLATFORM.txt; done
+          method=fallback; [ "${{ steps.packager.outcome }}" = success ] && [ "${{ steps.package.outcome }}" = success ] && method=cargo-packager
+          artifacts="$(jq -Rn '[inputs | select(length > 0) | capture("^(?<sha256>[0-9a-fA-F]+)  (?<file>.*)$")]' < SHA256SUMS-$PLATFORM.txt)"
+          jq -n --arg platform "$PLATFORM" --arg target "$TARGET" --arg version "$VERSION" --arg packaging "$method" --argjson artifacts "$artifacts" '{platform:$platform,target:$target,version:$version,packaging:$packaging,artifacts:$artifacts}' > release-manifest-$PLATFORM.json
       - uses: actions/upload-artifact@v4
         with:
           name: loom-code-${{ matrix.platform }}
           path: dist/
+          if-no-files-found: error
 
   release:
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
-      - name: Combined SHA256SUMS and GitHub Release
+      - name: Combine checksums and create manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          cat SHA256SUMS-*.txt > SHA256SUMS.txt
+          jq -s --arg ref "$GITHUB_REF_NAME" '{format:1,release_ref:$ref,release_created:true,platforms:.}' release-manifest-*.json > release-manifest.json
+          rm -f SHA256SUMS-*.txt release-manifest-*.json
+      - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
           cd dist
-          cat loom-code-*.sha256 > SHA256SUMS.txt
-          cat SHA256SUMS.txt
-          gh release create "$GITHUB_REF_NAME" \
-            --repo "$GITHUB_REPOSITORY" \
-            --title "loom-code $GITHUB_REF_NAME" \
-            --generate-notes \
-            loom-code-darwin-arm64 loom-code-linux-x64 SHA256SUMS.txt \
-          || gh release upload "$GITHUB_REF_NAME" \
-            --repo "$GITHUB_REPOSITORY" --clobber \
-            loom-code-darwin-arm64 loom-code-linux-x64 SHA256SUMS.txt
+          mapfile -d '' assets < <(find . -maxdepth 1 -type f -print0 | sort -z)
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "loom-code $GITHUB_REF_NAME" --generate-notes "${assets[@]}" || gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber "${assets[@]}"
