@@ -98,7 +98,7 @@ cargo test --workspace --locked
 cargo test --locked -p loom-code-core --test conformance -- --nocapture
 ```
 
-The release workflow prepares, but does not silently publish, platform artifacts. The current release-preparation dry-run covers darwin-arm64 and linux-x64 SHA256 manifests; installer publishing and Windows installation remain unverified.
+The release workflow prepares, but does not silently publish, platform artifacts. GitHub Actions workflow-dispatch run [#13](https://github.com/loom-community/loom-code/actions/runs/49686608639) produced the darwin-arm64 (`.dmg`), windows-x64 (NSIS `.exe`), and linux-x64 (`.deb` + `.tar.gz`) artifacts with per-platform SHA256 manifests. These installers are unsigned and unnotarized; Windows/Linux installation and macOS Gatekeeper behavior were not verified on physical machines, and no Release upload was performed.
 
 ## License and notices
 
