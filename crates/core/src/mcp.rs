@@ -340,7 +340,7 @@ impl McpClient {
         Ok(value.get("result").cloned().unwrap_or(value))
     }
     pub async fn initialize(&self) -> Result<Value, McpError> {
-        self.request("initialize", json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"loom-code","version":"0.1.0"}})).await
+        self.request("initialize", json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"loom-code","version":"0.1.1"}})).await
     }
     pub async fn list_tools(&self) -> Result<Vec<ToolDescriptor>, McpError> {
         let value = self.request("tools/list", json!({})).await?;

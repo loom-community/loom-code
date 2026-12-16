@@ -1,4 +1,4 @@
-# loom-code v0.1.0
+# loom-code v0.1.1
 
 **Governed Rust coding agent: approval-gated writes, replayable journal, hard budgets.**
 
@@ -10,11 +10,11 @@
 
 ## Install
 
-The v0.1.0 Release currently publishes **darwin-arm64** and **linux-x64** binaries with `SHA256SUMS.txt`. A workflow-dispatch package build is prepared for darwin-arm64 (`.dmg`), windows-x64 (`.msi`/NSIS), and linux-x64 (`.deb` + `.tar.gz`), but those installers are not published yet. Verify a downloaded file before running it:
+The v0.1.1 Release currently publishes **darwin-arm64** and **linux-x64** binaries with `SHA256SUMS.txt`. A workflow-dispatch package build is prepared for darwin-arm64 (`.dmg`), windows-x64 (`.msi`/NSIS), and linux-x64 (`.deb` + `.tar.gz`), but those installers are not published yet. Verify a downloaded file before running it:
 
 ```sh
-curl -LO https://github.com/loom-community/loom-code/releases/download/v0.1.0/loom-code-darwin-arm64
-curl -LO https://github.com/loom-community/loom-code/releases/download/v0.1.0/SHA256SUMS.txt
+curl -LO https://github.com/loom-community/loom-code/releases/download/v0.1.1/loom-code-darwin-arm64
+curl -LO https://github.com/loom-community/loom-code/releases/download/v0.1.1/SHA256SUMS.txt
 shasum -a 256 -c SHA256SUMS.txt --ignore-missing
 chmod +x loom-code-darwin-arm64
 ./loom-code-darwin-arm64 --version
@@ -38,7 +38,7 @@ Create a profile outside the repository, for example `~/.loom/code/profile.json`
     "base_url": "https://llm.example.invalid/compatible-mode/v1",
     "model": "your-model",
     "key_env": "LOOM_MAAS_KEY",
-    "headers": {"User-Agent": "loom-code/0.1.0"}
+    "headers": {"User-Agent": "loom-code/0.1.1"}
   },
   "limits": {"steps": 32, "tokens": 60000, "wall_s": 120}
 }

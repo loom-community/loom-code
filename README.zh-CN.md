@@ -1,4 +1,4 @@
-# loom-code v0.1.0
+# loom-code v0.1.1
 
 **受治理的 Rust coding agent：写入需审批、journal 可重放、预算硬停止。**
 
@@ -10,11 +10,11 @@
 
 ## 安装
 
-v0.1.0 Release 当前提供 **darwin-arm64** 和 **linux-x64** 裸二进制，并附带 `SHA256SUMS.txt`。下载后先校验：
+v0.1.1 Release 当前提供 **darwin-arm64** 和 **linux-x64** 裸二进制，并附带 `SHA256SUMS.txt`。下载后先校验：
 
 ```sh
-curl -LO https://github.com/loom-community/loom-code/releases/download/v0.1.0/loom-code-darwin-arm64
-curl -LO https://github.com/loom-community/loom-code/releases/download/v0.1.0/SHA256SUMS.txt
+curl -LO https://github.com/loom-community/loom-code/releases/download/v0.1.1/loom-code-darwin-arm64
+curl -LO https://github.com/loom-community/loom-code/releases/download/v0.1.1/SHA256SUMS.txt
 shasum -a 256 -c SHA256SUMS.txt --ignore-missing
 chmod +x loom-code-darwin-arm64
 ./loom-code-darwin-arm64 --version
@@ -32,7 +32,7 @@ Release 二进制目前未签名、未公证。macOS 可能需要 Finder“打�
     "base_url": "https://llm.example.invalid/compatible-mode/v1",
     "model": "your-model",
     "key_env": "LOOM_MAAS_KEY",
-    "headers": {"User-Agent": "loom-code/0.1.0"}
+    "headers": {"User-Agent": "loom-code/0.1.1"}
   },
   "limits": {"steps": 32, "tokens": 60000, "wall_s": 120}
 }
