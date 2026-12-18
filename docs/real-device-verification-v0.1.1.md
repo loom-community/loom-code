@@ -20,36 +20,57 @@ The downloaded binary was used for all checks below; no local build was substitu
 - `xattr -l`: only `com.apple.provenance`; no `com.apple.quarantine` on curl-downloaded assets. No Gatekeeper bypass was performed. Browser-download quarantine behavior was not exercised.
 - `hdiutil attach -nobrowse -readonly`: DMG checksums verified and mounted at `/Volumes/loom-code`. This verifies image integrity/mounting, not signed application installation.
 
-## Real-model checks
+## Provider diagnosis
 
-A temporary git repository was created with a deliberately failing Rust test (`add` used subtraction while the test expected addition). The profile used the Alibaba Cloud MaaS compatible endpoint and `deepseek-v4.1-flash`; the credential was supplied only through a process environment variable.
+The initial model profile used endpoint `https://llm-scjpc53sd726lstg.cn-beijing.maas.aliyuncs.com/compatible-mode/v1`, model `deepseek-v4.1-flash`, and an environment-only key. A minimal `POST /chat/completions` returned HTTP 403 with provider error type/code `access_denied` and message `Model access denied`. The same key and endpoint could access `GET /models` with HTTP 200; the returned list contained 197 models, including `deepseek-v4.1-flash-1214` but not the exact `deepseek-v4.1-flash` identifier. The root cause was the stale model name, not a missing key or endpoint failure.
 
-The real-provider requests returned `provider HTTP 403 Forbidden`. This is an external provider authorization failure, not a successful model response. No loopback result was substituted. The provider-failure session journal audited successfully:
+## Real-model end-to-end task (corrected model ID)
 
-```json
-{"verified":true,"events":5,"last_hash":"0f101a85e4100af077ea21a76e311780bbfc4beb813911490ed052855bbfc528"}
-```
+The profile was corrected only in a temporary file to model `deepseek-v4.1-flash-1214`; the Release binary and product source were unchanged. The API key remained only in the process environment.
 
-Because the model endpoint rejected the requests, the following real-model links remain unverified:
+A fresh temporary git repository contained a failing Rust test: `add` used subtraction while `adds_numbers` expected `add(2, 3) == 5`.
 
-- ordinary conversation completion;
-- read-only tool execution;
-- approved write and denied write;
-- test execution driven by the model;
-- `/undo` after a successful model write.
+### Successful approved path
+
+Session: `643b6157-97e3-4bcf-af17-c61bd67a48db`.
+
+1. Real model read `src/lib.rs`, checked repository state, and reproduced the failing test.
+2. Model proposed `edit_file` changing `a - b` to `a + b`.
+3. The Release binary requested approval; the prompt was answered `once`. The edit landed on disk.
+4. Model invoked `run_command ["cargo", "test"]`; the test passed (`1 passed`, doc-tests 0).
+5. `--continue -p /undo` returned `rollback completed`; the file was restored to `a - b`, and `git diff` was clean.
+6. Release binary `--audit` reported `verified: true`, 57 events, and a valid last hash.
+
+Journal counts: 5 model turns, 5 tool intents/outcomes, 2 approval pending/resolved pairs, 1 rollback started/completed pair. Sum of recorded model usage: 8,214 input tokens and 513 output tokens. No price table was configured, so no cost was invented.
+
+### Rejected write path
+
+Session: `edfcd05b-f002-45f7-985b-d6a87f786bc6`.
+
+The real model requested `write_file` for `rejected.txt`; the Release binary was run with `--approval deny` and returned exit code 4, `stop_reason: policy_denied`, `detail: write_file`. The file was not created. Its journal audit reported `verified: true`, 16 events, and one approval pending/resolved pair with decision Deny.
+
+Sanitized journal evidence copies:
+
+- [`docs/evidence/643b6157-97e3-4bcf-af17-c61bd67a48db.journal.jsonl`](evidence/643b6157-97e3-4bcf-af17-c61bd67a48db.journal.jsonl)
+- [`docs/evidence/edfcd05b-f002-45f7-985b-d6a87f786bc6.journal.jsonl`](evidence/edfcd05b-f002-45f7-985b-d6a87f786bc6.journal.jsonl)
+
+The copies redact local paths. Their bytes are therefore not the original hash-chain bytes; the `verified: true` results above refer to the original on-host journals. No key material appears in the evidence copies.
 
 ## TUI probe
 
-The release binary reached profile/credential validation when invoked without a terminal. With the temporary profile and environment credential, the non-terminal invocation failed with `Device not configured (os error 6)`. This confirms that an interactive terminal is required, but does not verify interactive key handling. A physical-terminal TUI walkthrough remains unverified.
+The Release binary reached profile/credential validation when invoked without a terminal. With a valid temporary profile and environment key, non-terminal invocation returned `Device not configured (os error 6)`. Physical-terminal key handling remains unverified.
 
-## Findings and disposition
+## Local gates and disposition
 
-No product-code defect was established by these checks. The observed external-model failure is a provider HTTP 403 and was not “fixed” by changing product behavior or replacing the model with loopback. No new commit was made for a speculative provider workaround.
+- `cargo fmt --all -- --check`: passed.
+- `cargo clippy --locked --workspace --all-targets -- -D warnings`: passed.
+- `cargo test --locked --workspace`: 198 passed, 0 failed.
+- Evidence-only commit pushed to `main`: `ee6081ae32ca4f2019e880818a9d8e6940e5bab0`.
+- No tag, new Release, or cargo publish was performed.
 
-## Unverified items
+## Remaining unverified items
 
-- Browser-download quarantine and manual Gatekeeper approval.
-- Real MaaS conversation/tool/write/approval/test/undo chain, blocked by provider 403.
-- Physical-terminal TUI key interaction.
-- Windows/Linux installation and runtime behavior on corresponding physical machines.
+- Browser-download quarantine/manual Gatekeeper approval.
+- Physical-terminal TUI interaction.
+- Windows/Linux installation and runtime on corresponding physical machines.
 - Signing/notarization: artifacts remain unsigned and unnotarized.
