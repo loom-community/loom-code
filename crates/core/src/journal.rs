@@ -50,6 +50,7 @@ pub fn validate_event(event: &Value) -> Result<()> {
                 .is_some_and(|s| DateTime::parse_from_rfc3339(s).is_ok()),
             "kind" | "output" => true,
             "name" | "reason" | "call_id" | "approval_id" => v.is_string(),
+            "plan_id" | "path" => v.as_str().is_some_and(|s| !s.is_empty()),
             "args" | "data" => v.is_object(),
             "args_hash" => v.as_str().is_some_and(|s| {
                 s.len() == 64
@@ -286,6 +287,25 @@ mod tests {
         let bytes = fs::read(&path)?;
         fs::write(&path, &bytes[..bytes.len() - 1])?;
         assert!(verify(&path).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn plan_events_validate_and_roundtrip() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("events");
+        let mut journal = Journal::open(&path, "run")?;
+        journal.append(
+            "plan_proposed",
+            json!({"plan_id":"plan-1","data":{"plan":{"steps":[]}}}),
+        )?;
+        journal.append("plan_approved", json!({"plan_id":"plan-1"}))?;
+        journal.append(
+            "plan_deviation",
+            json!({"plan_id":"plan-1","path":"outside.txt","decision":"deny"}),
+        )?;
+        drop(journal);
+        assert_eq!(verify(&path)?.len(), 3);
         Ok(())
     }
 }

@@ -638,7 +638,13 @@ impl AgentLoop {
             let deny = args["path"]
                 .as_str()
                 .is_some_and(|p| tools::sensitive(Path::new(p)));
-            if deny || (self.mode == RuntimeMode::Plan && write_tools::mutating(name)) {
+            let plan_mutation = self.mode == RuntimeMode::Plan
+                && (write_tools::mutating(name)
+                    || self
+                        .mcp_tools
+                        .get(name)
+                        .is_some_and(|tool| tool.descriptor.requires_approval()));
+            if deny || plan_mutation {
                 self.record("tool_intent",json!({"name":name,"call_id":id,"args":args,"args_hash":canonical_hash(&args),"decision":"deny"}))?;
                 return Ok(State::Stop("policy_denied", name.to_owned()));
             }
@@ -688,11 +694,14 @@ impl AgentLoop {
                     self.collect(&mut jobs, messages).await?;
                 }
                 let hash = canonical_hash(&c.args);
+                let identity = (c.name.clone(), hash.clone());
+                let mut plan_deviation = false;
                 if let Some(plan) = &self.active_plan
                     && plan.is_default()
                     && let Some(path) = c.args["path"].as_str()
                     && plan.requires_reapproval(path)
                 {
+                    plan_deviation = true;
                     self.record(
                         "plan_deviation",
                         json!({
@@ -702,7 +711,9 @@ impl AgentLoop {
                         }),
                     )?;
                 }
-                let identity = (c.name.clone(), hash.clone());
+                if plan_deviation {
+                    self.grants.retain(|grant| grant != &identity);
+                }
                 let preview = match write_tools::preview(&self.root, &c.name, &c.args) {
                     Ok(p) => p,
                     Err(e) => {
@@ -776,6 +787,8 @@ impl AgentLoop {
                     }
                     choice != ApprovalChoice::Deny
                 };
+                self.pending_approvals
+                    .retain(|approval| approval.approval_id != approval_id);
                 if let Err(r) = b.check() {
                     return self.exhausted(b, r, None);
                 }
@@ -796,7 +809,6 @@ impl AgentLoop {
                     &c.name,
                     &c.args,
                 );
-                self.pending_approvals.retain(|a| a.args_hash != hash);
                 let (output, snapshots) = match result {
                     Ok((output, snapshots)) => (output, snapshots),
                     Err(error) => (
@@ -804,6 +816,11 @@ impl AgentLoop {
                         Vec::new(),
                     ),
                 };
+                for snapshot in &snapshots {
+                    if !self.modified_files.contains(&snapshot.path) {
+                        self.modified_files.push(snapshot.path.clone());
+                    }
+                }
                 let records: Vec<Value> = snapshots.iter().map(|s| json!({"path":s.path,"before_hash":s.before.as_ref().map(|b| {use sha2::Digest;format!("{:x}",sha2::Sha256::digest(b))}),"after_hash":s.after_hash})).collect();
                 self.session.journal.append(
                     "tool_outcome",
@@ -815,43 +832,65 @@ impl AgentLoop {
             }
             if let Some(tool) = self.mcp_tools.get(&c.name).cloned() {
                 let hash = canonical_hash(&c.args);
+                let identity = (c.name.clone(), hash.clone());
                 let approval_id = uuid::Uuid::new_v4().to_string();
-                let approved = if !tool.descriptor.requires_approval() {
+                let requires_approval = tool.descriptor.requires_approval();
+                if self.mode == RuntimeMode::Autonomous && requires_approval {
+                    self.record("tool_intent", json!({"name":c.name,"call_id":c.id,"args":c.args,"args_hash":hash,"decision":"deny","reason":"autonomous mode refuses non-read MCP effects"}))?;
+                    return Ok(State::Stop("policy_denied", c.name));
+                }
+                let approved = if !requires_approval {
                     true
                 } else {
-                    let choice = if let Some(requests) = &self.approval_requests {
-                        let (answer, response) = oneshot::channel();
-                        let summary = format!(
-                            "Approve MCP {} [{}]\ny=once s=standing n=deny",
-                            c.name, hash
-                        );
-                        self.emit(Event::ApprovalRequested {
-                            id: approval_id.clone(),
-                            name: c.name.clone(),
-                            args_hash: hash.clone(),
-                            summary: summary.clone(),
-                        });
-                        if requests.send((summary, answer)).is_ok() {
-                            timeout(
-                                b.remaining()
-                                    .unwrap_or(Duration::MAX)
-                                    .min(Duration::from_secs(120)),
-                                response,
-                            )
-                            .await
-                            .ok()
-                            .and_then(Result::ok)
-                            .unwrap_or(ApprovalChoice::Deny)
-                        } else {
-                            ApprovalChoice::Deny
-                        }
+                    self.pending_approvals.push(ApprovalBinding {
+                        approval_id: approval_id.clone(),
+                        name: c.name.clone(),
+                        args_hash: hash.clone(),
+                    });
+                    self.record("approval_pending", json!({"approval_id":approval_id,"call_id":c.id,"args_hash":hash,"data":{"name":c.name,"class":"mcp","effect":format!("{:?}", tool.descriptor.effect)}}))?;
+                    if self.grants.contains(&identity) {
+                        self.record("approval_resolved", json!({"approval_id":approval_id,"call_id":c.id,"args_hash":hash,"decision":"approved","data":{"choice":"standing reuse"}}))?;
+                        true
                     } else {
-                        std::mem::replace(&mut self.approval, ApprovalChoice::Deny)
-                    };
-                    self.record("approval_resolved", json!({"approval_id":approval_id,"call_id":c.id,"args_hash":hash,"decision":if choice == ApprovalChoice::Deny {"rejected"} else {"approved"},"data":{"choice":format!("{choice:?}")}}))?;
-                    choice != ApprovalChoice::Deny
+                        let choice = if let Some(requests) = &self.approval_requests {
+                            let (answer, response) = oneshot::channel();
+                            let summary = format!(
+                                "Approve MCP {} [{}]\ny=once s=standing n=deny",
+                                c.name, hash
+                            );
+                            self.emit(Event::ApprovalRequested {
+                                id: approval_id.clone(),
+                                name: c.name.clone(),
+                                args_hash: hash.clone(),
+                                summary: summary.clone(),
+                            });
+                            if requests.send((summary, answer)).is_ok() {
+                                timeout(
+                                    b.remaining()
+                                        .unwrap_or(Duration::MAX)
+                                        .min(Duration::from_secs(120)),
+                                    response,
+                                )
+                                .await
+                                .ok()
+                                .and_then(Result::ok)
+                                .unwrap_or(ApprovalChoice::Deny)
+                            } else {
+                                ApprovalChoice::Deny
+                            }
+                        } else {
+                            std::mem::replace(&mut self.approval, ApprovalChoice::Deny)
+                        };
+                        self.record("approval_resolved", json!({"approval_id":approval_id,"call_id":c.id,"args_hash":hash,"decision":if choice == ApprovalChoice::Deny {"rejected"} else {"approved"},"data":{"choice":format!("{choice:?}")}}))?;
+                        if choice == ApprovalChoice::Standing {
+                            self.grants.push(identity.clone());
+                        }
+                        choice != ApprovalChoice::Deny
+                    }
                 };
-                if !approved {
+                self.pending_approvals
+                    .retain(|approval| approval.approval_id != approval_id);
+                if !approved || !matches_authorization(&identity, &c) {
                     self.record("tool_intent", json!({"name":c.name,"call_id":c.id,"args":c.args,"args_hash":hash,"decision":"deny","reason":"MCP approval denied"}))?;
                     return Ok(State::Stop("policy_denied", c.name));
                 }

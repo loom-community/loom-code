@@ -82,7 +82,7 @@ M5 macOS 测量环境：Apple M5、macOS 27.2 arm64、Rust 1.99.1、release 构�
 | provider-backed 单会话 RSS | **10,944 KiB（10.69 MiB）** | 本地 OpenAI-compatible SSE mock，首请求到达后执行 `ps -o rss= -p PID`。 |
 | stripped 二进制 | **6,888,288 bytes（6.6 MiB）** | `stat -f %z target/release/loom-code`。 |
 
-当前 macOS 本地验证为 workspace **198 个测试用例通过**；托管 CI 基线为 197（平台/测试夹具存在差异）。严格 Clippy 通过，conformance 7/7 通过。三平台安装包 workflow 已准备但尚未发布。可重跑：
+当前 macOS 本地验证为 workspace **207 个测试用例通过**；托管 CI 基线为 197（平台/测试夹具存在差异）。严格 Clippy 通过，conformance 7/7 通过。三平台安装包 workflow 已准备但尚未发布。可重跑：
 
 ```sh
 cargo fmt --all -- --check

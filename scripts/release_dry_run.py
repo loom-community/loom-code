@@ -1,22 +1,30 @@
 #!/usr/bin/env python3
 """Prepare release artifacts without tagging, publishing, or uploading.
 
-The linux-x64 artifact is built and hashed on the local host with
-``--build``. The darwin-arm64 artifact is produced by the
-``workflow_dispatch``-only GitHub workflow in
-``.github/workflows/release.yml``; until that workflow runs, the manifest
-marks it ``pending_ci`` and records no hash. A null hash is not evidence.
+``--build`` builds and hashes the supported host platform only. The other
+platform remains explicitly unbuilt or pending CI; a null hash is not evidence.
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
+import platform
 import subprocess
 from pathlib import Path
 
 TARGETS = {"darwin-arm64": "aarch64-apple-darwin",
            "linux-x64": "x86_64-unknown-linux-gnu"}
+
+
+def host_platform() -> str | None:
+    system = platform.system()
+    machine = platform.machine().lower()
+    if system == "Darwin" and machine in {"arm64", "aarch64"}:
+        return "darwin-arm64"
+    if system == "Linux" and machine in {"x86_64", "amd64"}:
+        return "linux-x64"
+    return None
 
 
 def sha256(path: Path) -> str:
@@ -39,28 +47,30 @@ def main() -> int:
     repo = args.repo.resolve()
     output = (repo / args.output).resolve() \
         if not args.output.is_absolute() else args.output
+    host = host_platform() if args.build else None
+    if args.build and host is None:
+        parser.error("--build supports darwin-arm64 and linux-x64 hosts only")
     output.mkdir(parents=True, exist_ok=True)
     artifacts = []
-    for platform, target in TARGETS.items():
-        command = ["cargo", "build", "--release", "--locked",
-                   "--target", target]
-        entry: dict = {"platform": platform, "target": target,
+    for platform_name, target in TARGETS.items():
+        command = ["cargo", "build", "--release", "--locked"]
+        if not (args.build and platform_name == host):
+            command.extend(["--target", target])
+        entry: dict = {"platform": platform_name, "target": target,
                        "build_command": " ".join(command)}
         binary = repo / "target" / target / "release" / "loom-code"
-        host_binary = repo / "target" / "release" / "loom-code"
-        if platform == "linux-x64" and args.build:
-            subprocess.run(["cargo", "build", "--release", "--locked"],
-                           cwd=repo, check=True)
-            binary = host_binary
-        if binary.is_file():
+        if args.build and platform_name == host:
+            subprocess.run(command, cwd=repo, check=True)
+            binary = repo / "target" / "release" / "loom-code"
+        if binary.is_file() and (not args.build or platform_name == host):
             entry["status"] = "built"
             entry["binary"] = str(binary.relative_to(repo))
             entry["sha256"] = sha256(binary)
             entry["bytes"] = binary.stat().st_size
-        elif platform == "darwin-arm64":
+        elif platform_name == "darwin-arm64":
             entry["status"] = "pending_ci"
             entry["note"] = ("produced by .github/workflows/release.yml "
-                             "(workflow_dispatch); not built on this host")
+                             "(workflow_dispatch); not built by this host run")
         else:
             entry["status"] = "not_built"
             entry["note"] = "run with --build on a linux-x64 host"

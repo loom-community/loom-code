@@ -89,7 +89,7 @@ M5 macOS measurements (Apple M5, macOS 27.2 arm64, Rust 1.99.1, release build):
 | Provider-backed single-session RSS | **10,944 KiB (10.69 MiB)** | Local mock OpenAI-compatible SSE provider; `ps -o rss= -p PID` after first request. |
 | Stripped binary | **6,888,288 bytes (6.6 MiB)** | `stat -f %z target/release/loom-code`. |
 
-Current local macOS validation reports 198 workspace test cases passed; the hosted CI baseline reports 197 due to platform/test-fixture differences. Strict Clippy passed and conformance is 7/7. The cross-platform package workflow is prepared but not yet published. Re-run the exact gates with:
+Current local macOS validation reports 207 workspace test cases passed; the hosted CI baseline reports 197 due to platform/test-fixture differences. Strict Clippy passed and conformance is 7/7. The cross-platform package workflow is prepared but not yet published. Re-run the exact gates with:
 
 ```sh
 cargo fmt --all -- --check
