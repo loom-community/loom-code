@@ -2,6 +2,8 @@
 
 **Governed Rust coding agent: approval-gated writes, replayable journal, hard budgets.**
 
+Part of LOOM (Loop Orchestration & Operations Management).
+
 `loom-code` is a Rust 2024 coding agent with explicit approvals, deterministic journal replay, hard budget stops, read-only tools, linked-worktree writes, Skills, MCP, and a local read-only Studio view. It is licensed under [Apache-2.0](LICENSE).
 
 - [中文说明](README.zh-CN.md)

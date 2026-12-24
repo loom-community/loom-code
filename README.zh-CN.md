@@ -1,5 +1,7 @@
 # loom-code v0.1.1
 
+
+LOOM（Loop Orchestration & Operations Management）生态的 coding agent。
 **受治理的 Rust coding agent：写入需审批、journal 可重放、预算硬停止。**
 
 `loom-code` 是 Rust 2024 coding agent，提供显式审批、可重放 journal、步骤/Token/费用/时间/工具预算、只读工具、linked worktree 写入、Skills、MCP 和本地只读 Studio。许可证为 [Apache-2.0](LICENSE)。
