@@ -12,7 +12,7 @@ LOOM（Loop Orchestration & Operations Management）生态的 coding agent。
 
 ## 安装
 
-v0.1.1 Release 当前提供 **darwin-arm64** 和 **linux-x64** 裸二进制，并附带 `SHA256SUMS.txt`。下载后先校验：
+v0.1.1 Release 共发布九个资产：裸二进制 `loom-code-darwin-arm64`、`loom-code-linux-x64`、`loom-code-windows-x64.exe`；安装包/打包产物 `loom-code_0.1.1_aarch64.dmg`（darwin-arm64）、`loom-code_0.1.1_x64-setup.exe`（windows-x64 NSIS 安装器）、`loom-code_0.1.1_amd64.deb` 与 `loom-code-0.1.1-linux-x64.tar.gz`（linux-x64）；以及 `SHA256SUMS.txt` 和 `release-manifest.json`。未发布 `.msi`。下载后先校验：
 
 ```sh
 curl -LO https://github.com/loom-community/loom-code/releases/download/v0.1.1/loom-code-darwin-arm64
@@ -22,7 +22,7 @@ chmod +x loom-code-darwin-arm64
 ./loom-code-darwin-arm64 --version
 ```
 
-Release 二进制目前未签名、未公证。macOS 可能需要 Finder“打开”或显式 Gatekeeper 放行；Windows SmartScreen 和 Linux 执行权限也可能需要用户确认。**`.dmg`、`.msi`/NSIS、`.deb` 安装包目前只有准备管线，尚未发布。**
+Release 二进制与安装包均未签名、未公证。macOS 可能需要 Finder“打开”或显式 Gatekeeper 放行；Windows SmartScreen 和 Linux 执行权限也可能需要用户确认。
 
 ## 配置与运行
 
@@ -84,7 +84,7 @@ M5 macOS 测量环境：Apple M5、macOS 27.2 arm64、Rust 1.99.1、release 构�
 | provider-backed 单会话 RSS | **10,944 KiB（10.69 MiB）** | 本地 OpenAI-compatible SSE mock，首请求到达后执行 `ps -o rss= -p PID`。 |
 | stripped 二进制 | **6,888,288 bytes（6.6 MiB）** | `stat -f %z target/release/loom-code`。 |
 
-当前 macOS 本地验证为 workspace **207 个测试用例通过**；托管 CI 基线为 197（平台/测试夹具存在差异）。严格 Clippy 通过，conformance 7/7 通过。三平台安装包 workflow 已准备但尚未发布。可重跑：
+当前 macOS 本地验证为 workspace **207 个测试用例通过**；托管 CI 基线为 197（平台/测试夹具存在差异）。严格 Clippy 通过，conformance 7/7 通过。三平台安装包已随 v0.1.1 Release 发布。可重跑：
 
 ```sh
 cargo fmt --all -- --check
@@ -93,7 +93,7 @@ cargo test --workspace --locked
 cargo test --locked -p loom-code-core --test conformance -- --nocapture
 ```
 
-Release workflow 只准备平台产物，不会静默发布。workflow_dispatch 矩阵覆盖 darwin-arm64（.dmg）、windows-x64（.msi/NSIS）和 linux-x64（.deb + .tar.gz），并生成 SHA256 manifest；安装包尚未发布，Windows/Linux 真机安装仍未验证。
+Release workflow 只准备平台产物，不会静默发布。workflow_dispatch 矩阵覆盖 darwin-arm64（.dmg）、windows-x64（NSIS）和 linux-x64（.deb + .tar.gz），并生成 SHA256 manifest；这些安装包已随 v0.1.1 Release 发布（未签名、未公证），Windows/Linux 真机安装仍未验证。
 
 ## 许可证与声明
 

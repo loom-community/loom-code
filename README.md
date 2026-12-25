@@ -12,7 +12,7 @@ Part of LOOM (Loop Orchestration & Operations Management).
 
 ## Install
 
-The v0.1.1 Release currently publishes **darwin-arm64** and **linux-x64** binaries with `SHA256SUMS.txt`. A workflow-dispatch package build is prepared for darwin-arm64 (`.dmg`), windows-x64 (`.msi`/NSIS), and linux-x64 (`.deb` + `.tar.gz`), but those installers are not published yet. Verify a downloaded file before running it:
+The v0.1.1 Release publishes nine assets: bare binaries `loom-code-darwin-arm64`, `loom-code-linux-x64`, and `loom-code-windows-x64.exe`; packages `loom-code_0.1.1_aarch64.dmg` (darwin-arm64), `loom-code_0.1.1_x64-setup.exe` (windows-x64 NSIS installer), `loom-code_0.1.1_amd64.deb` and `loom-code-0.1.1-linux-x64.tar.gz` (linux-x64); plus `SHA256SUMS.txt` and `release-manifest.json`. No `.msi` is published. Verify a downloaded file before running it:
 
 ```sh
 curl -LO https://github.com/loom-community/loom-code/releases/download/v0.1.1/loom-code-darwin-arm64
@@ -22,7 +22,7 @@ chmod +x loom-code-darwin-arm64
 ./loom-code-darwin-arm64 --version
 ```
 
-The Release binary is not signed or notarized. macOS may require Finder → Open or an explicit Gatekeeper confirmation. Windows SmartScreen and Linux executable permissions may likewise require user confirmation. **Installers (`.dmg`, `.msi`/NSIS, `.deb`) are preparation work only and are not published yet.**
+The Release binaries and installers are not signed or notarized. macOS may require Finder → Open or an explicit Gatekeeper confirmation. Windows SmartScreen and Linux executable permissions may likewise require user confirmation.
 
 Build locally only when needed:
 
@@ -91,7 +91,7 @@ M5 macOS measurements (Apple M5, macOS 27.2 arm64, Rust 1.99.1, release build):
 | Provider-backed single-session RSS | **10,944 KiB (10.69 MiB)** | Local mock OpenAI-compatible SSE provider; `ps -o rss= -p PID` after first request. |
 | Stripped binary | **6,888,288 bytes (6.6 MiB)** | `stat -f %z target/release/loom-code`. |
 
-Current local macOS validation reports 207 workspace test cases passed; the hosted CI baseline reports 197 due to platform/test-fixture differences. Strict Clippy passed and conformance is 7/7. The cross-platform package workflow is prepared but not yet published. Re-run the exact gates with:
+Current local macOS validation reports 207 workspace test cases passed; the hosted CI baseline reports 197 due to platform/test-fixture differences. Strict Clippy passed and conformance is 7/7. The cross-platform packages are published on the v0.1.1 Release. Re-run the exact gates with:
 
 ```sh
 cargo fmt --all -- --check
@@ -100,7 +100,7 @@ cargo test --workspace --locked
 cargo test --locked -p loom-code-core --test conformance -- --nocapture
 ```
 
-The release workflow prepares, but does not silently publish, platform artifacts. GitHub Actions workflow-dispatch run [#13](https://github.com/loom-community/loom-code/actions/runs/49686608639) produced the darwin-arm64 (`.dmg`), windows-x64 (NSIS `.exe`), and linux-x64 (`.deb` + `.tar.gz`) artifacts with per-platform SHA256 manifests. These installers are unsigned and unnotarized; Windows/Linux installation and macOS Gatekeeper behavior were not verified on physical machines, and no Release upload was performed.
+The release workflow prepares, but does not silently publish, platform artifacts. GitHub Actions workflow-dispatch run [#13](https://github.com/loom-community/loom-code/actions/runs/49686608639) produced the darwin-arm64 (`.dmg`), windows-x64 (NSIS `.exe`), and linux-x64 (`.deb` + `.tar.gz`) artifacts with per-platform SHA256 manifests. These installers are unsigned and unnotarized; Windows/Linux installation and macOS Gatekeeper behavior were not verified on physical machines. The v0.1.1 Release now publishes these packages alongside the bare binaries.
 
 ## License and notices
 

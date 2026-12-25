@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib, json, os, pathlib, subprocess, tempfile, threading, time, urllib.request, urllib.error
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-ROOT = pathlib.Path(__file__).resolve().parent / "m4-live"
+ROOT = pathlib.Path(__file__).resolve().parents[1] / "target" / "m4-live"
 ROOT.mkdir(parents=True, exist_ok=True)
 
 def record(path, kind, data):
